@@ -87,6 +87,25 @@ DATA SEGMENT PARA 'DATA'
 	TEXT_SCORE DB 'FLOWERS '       ;label of the score (row 0, column 1)
 	TEXT_SCORE_DIGITS DB '00000','$' ;the five digits of the score, with zeros on the left
 
+	;the PC speaker makes a square wave of 1193180 / divisor Hz, so each divisor is 1193180 / frequency
+	DROP_DIVISOR EQU 1085          ;1100 Hz, a drop comes out
+	BURR_DIVISOR EQU 2712          ;440 Hz, a BURR breaks
+	LOSS_DIVISOR EQU 5424          ;220 Hz, Eimi loses the game
+	NOTE_G5_DIVISOR EQU 1522       ;784 Hz, note 1 of the wave melody (G5)
+	NOTE_A5_DIVISOR EQU 1356       ;880 Hz, note 2 of the wave melody (A5)
+	NOTE_E5_DIVISOR EQU 1811       ;659 Hz, note 3 of the wave melody (E5)
+	NOTE_C6_DIVISOR EQU 1140       ;1047 Hz, note 4 of the wave melody (C6)
+
+	;how many frames each sound lasts
+	DROP_FRAMES EQU 1
+	BURR_FRAMES EQU 3
+	LOSS_FRAMES EQU 5
+	SHORT_NOTE_FRAMES EQU 2        ;the first three notes of the melody
+	LONG_NOTE_FRAMES EQU 4         ;the last note of the melody
+
+	SOUND_DIVISOR DW 0             ;divisor of the sound that SOUND_ON plays
+	SOUND_TIMER DB 0               ;frames left until the speaker is turned off (0 = silence)
+
 	;texts of the title screen and the game over screen (each one is printed at its own row and column)
 	TEXT_MAIN_MENU_TITLE DB "EIMI'S PETAL PATROL",'$'           ;row 5, column 10
 	TEXT_MAIN_MENU_CONTROLS DB 'A/D MOVE  SPACE FIRE','$'       ;row 10, column 10
@@ -145,6 +164,8 @@ CODE SEGMENT PARA 'CODE'
 
 			MOV TIME_AUX,DL        ;update time
 
+			CALL UPDATE_SOUND      ;count one frame of the short sound and turn it off when it ends
+
 			;improvement over the tutorial: the tutorial (ep08) sets the video mode again on every
 			;frame, which turns the whole screen black for a moment and makes it flicker
 			;here only the figures that move are painted black at their current position
@@ -179,10 +200,24 @@ CODE SEGMENT PARA 'CODE'
 
 			CALL DRAW_UI           ;print the score (only when it changed)
 
+			CMP ENEMIES_LEFT,00h   ;was the last BURR broken in this frame?
+			JE SHOW_WAVE_CLEARED
+
 			JMP CHECK_TIME         ;after everything checks time again
 
+			;the melody plays after drawing, so the screen shows the last frame while the game waits
+			SHOW_WAVE_CLEARED:
+				CALL PLAY_WAVE_MELODY
+				CALL ERASE_SPIKE   ;the spike of the old wave leaves the screen before START_NEW_WAVE removes it
+				CALL START_NEW_WAVE
+				JMP CHECK_TIME
+
+			;the loss sound plays complete with the game stopped, then the game over screen appears
 			;the menus wait for a valid key inside, so when they return the scene is already decided
 			SHOW_GAME_OVER:
+				MOV SOUND_DIVISOR,LOSS_DIVISOR
+				MOV SOUND_TIMER,LOSS_FRAMES
+				CALL PLAY_NOTE
 				CALL DRAW_GAME_OVER_MENU
 				JMP CHECK_TIME
 
@@ -210,6 +245,10 @@ CODE SEGMENT PARA 'CODE'
 		MOV BH,01h                 ;to the palette
 		MOV BL,PALETTE_NUMBER      ;choose palette 1 (cyan, magenta, white)
 		INT 10h                    ;execute the configuration
+
+		;every change of screen passes through here, so each new screen starts in silence
+		CALL SOUND_OFF
+		MOV SOUND_TIMER,00h
 
 		RET
 	CLEAR_SCREEN ENDP
@@ -257,6 +296,11 @@ CODE SEGMENT PARA 'CODE'
 		MOV BULLET_Y,AX
 
 		MOV BULLET_ACTIVE,01h      ;the drop is now in the air
+
+		;a short beep that plays while the game goes on
+		MOV SOUND_DIVISOR,DROP_DIVISOR
+		MOV SOUND_TIMER,DROP_FRAMES
+		CALL SOUND_ON
 
 		RET
 	FIRE_BULLET ENDP
@@ -364,6 +408,8 @@ CODE SEGMENT PARA 'CODE'
 
 	;goes back to the text mode and ends the program (ep21)
 	CONCLUDE_EXIT_GAME PROC NEAR
+
+		CALL SOUND_OFF             ;a beep could be playing when ESC is pressed
 
 		MOV AH,00h                 ;set the configuration to video mode
 		MOV AL,02h                 ;choose text mode 80x25
@@ -624,10 +670,13 @@ CODE SEGMENT PARA 'CODE'
 				MOV BULLET_ACTIVE,00h  ;the drop disappears, so one drop breaks only one BURR
 				CALL ADD_SCORE         ;10 points for this BURR
 
+				;if it was the last one, the main loop plays the melody and starts the next wave
 				DEC ENEMIES_LEFT       ;one BURR less in this wave
-				CMP ENEMIES_LEFT,00h   ;was it the last one?
-				JNE EXIT_ENEMY_COLLISION
-				CALL START_NEW_WAVE    ;yes -> the next wave appears
+
+				;the break beep plays while the game goes on (for the last BURR the melody replaces it)
+				MOV SOUND_DIVISOR,BURR_DIVISOR
+				MOV SOUND_TIMER,BURR_FRAMES
+				CALL SOUND_ON
 				RET
 
 				NEXT_COLLISION_ENEMY:
@@ -1356,6 +1405,94 @@ CODE SEGMENT PARA 'CODE'
 
 		RET
 	RESET_GAME ENDP
+
+	;not in the tutorial: plays SOUND_DIVISOR on the PC speaker
+	;channel 2 of the PIT (the timer chip) makes a square wave of 1193180 / SOUND_DIVISOR Hz
+	;and bits 0 and 1 of port 61h connect that wave to the speaker
+	SOUND_ON PROC NEAR
+
+		MOV AL,0B6h                ;10110110b: channel 2, low byte then high byte, mode 3 (square wave)
+		OUT 43h,AL                 ;port 43h: the command register of the PIT
+
+		MOV AX,SOUND_DIVISOR
+		OUT 42h,AL                 ;port 42h: channel 2 of the PIT, first the low byte of the divisor
+		MOV AL,AH
+		OUT 42h,AL                 ;and then the high byte
+
+		IN AL,61h                  ;read port 61h so the other bits keep their value
+		OR AL,03h                  ;bit 0 = channel 2 runs, bit 1 = its wave goes to the speaker
+		OUT 61h,AL
+
+		RET
+	SOUND_ON ENDP
+
+	;turns off bits 0 and 1 of port 61h, so the speaker is silent
+	SOUND_OFF PROC NEAR
+
+		IN AL,61h
+		AND AL,0FCh                ;11111100b: bits 0 and 1 to 0, the other bits stay the same
+		OUT 61h,AL
+
+		RET
+	SOUND_OFF ENDP
+
+	;called once per frame: the short beeps (drop and BURR) end without stopping the game
+	UPDATE_SOUND PROC NEAR
+
+		CMP SOUND_TIMER,00h        ;is a beep playing?
+		JE EXIT_UPDATE_SOUND       ;no -> nothing to count
+
+		DEC SOUND_TIMER            ;one frame less
+		JNZ EXIT_UPDATE_SOUND      ;frames left -> the beep goes on
+		CALL SOUND_OFF             ;the time of the beep is over
+
+		EXIT_UPDATE_SOUND:
+			RET
+	UPDATE_SOUND ENDP
+
+	;plays SOUND_DIVISOR during SOUND_TIMER frames with the game stopped (melody and loss)
+	;it waits the frames with the same time check of the main loop (ep07)
+	;the timer ends at 0, so a beep that was playing before does not go on after the note
+	PLAY_NOTE PROC NEAR
+
+		CALL SOUND_ON
+
+		NOTE_WAIT_FRAME:
+			MOV AH,2Ch             ;get the system time
+			INT 21h                ;DL = 1/100 seconds
+			CMP DL,TIME_AUX        ;is the current time equal to the previous one?
+			JE NOTE_WAIT_FRAME     ;yes -> check again
+			MOV TIME_AUX,DL        ;a frame has passed
+
+			DEC SOUND_TIMER
+			JNZ NOTE_WAIT_FRAME    ;frames left -> keep waiting
+
+		CALL SOUND_OFF
+
+		RET
+	PLAY_NOTE ENDP
+
+	;the four notes of the melody when a wave is cleared: G5, A5, E5 and a longer C6
+	PLAY_WAVE_MELODY PROC NEAR
+
+		MOV SOUND_DIVISOR,NOTE_G5_DIVISOR
+		MOV SOUND_TIMER,SHORT_NOTE_FRAMES
+		CALL PLAY_NOTE
+
+		MOV SOUND_DIVISOR,NOTE_A5_DIVISOR
+		MOV SOUND_TIMER,SHORT_NOTE_FRAMES
+		CALL PLAY_NOTE
+
+		MOV SOUND_DIVISOR,NOTE_E5_DIVISOR
+		MOV SOUND_TIMER,SHORT_NOTE_FRAMES
+		CALL PLAY_NOTE
+
+		MOV SOUND_DIVISOR,NOTE_C6_DIVISOR
+		MOV SOUND_TIMER,LONG_NOTE_FRAMES
+		CALL PLAY_NOTE
+
+		RET
+	PLAY_WAVE_MELODY ENDP
 
 CODE ENDS
 END
