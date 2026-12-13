@@ -4,6 +4,9 @@ STACK ENDS
 
 DATA SEGMENT PARA 'DATA'
 
+	WINDOW_WIDTH DW 140h           ;the width of the window (320 pixels)
+	WINDOW_BOUNDS DW 08h           ;the ship can not get closer than 8 pixels to the side borders
+
 	BACKGROUND_COLOR DB 00h        ;black (0) for the sky
 	BRIGHT_PALETTE DB 10h          ;bit 4 of BL turns on the bright version of the palette
 	PALETTE_NUMBER DB 01h          ;CGA palette 1: cyan, magenta, white
@@ -12,6 +15,8 @@ DATA SEGMENT PARA 'DATA'
 
 	SHIP_X DW 92h                  ;X position (column) of Eimi's ship (146)
 	SHIP_Y DW 0B0h                 ;Y position (line) of Eimi's ship (176)
+	SHIP_WIDTH DW 1Ch              ;the ship is 28 pixels wide
+	SHIP_VELOCITY DW 04h           ;each key press moves the ship 4 pixels
 
 	BULLET_X DW 0                  ;X position (column) of Eimi's water drop
 	BULLET_Y DW 0                  ;Y position (line) of Eimi's water drop
@@ -46,26 +51,28 @@ CODE SEGMENT PARA 'CODE'
 	POP AX                          ;release the top item from the stack to the AX register
 	POP AX                          ;release the top item from the stack to the AX register
 
-		CALL CLEAR_SCREEN
+		CALL CLEAR_SCREEN          ;set initial video mode configurations
 
-		CHECK_TIME:
+		CHECK_TIME:                ;time checking loop
 
 			MOV AH,2Ch             ;get the system time
 			INT 21h                ;CH = hour CL = minute DH = second DL = 1/100 seconds
 
 			CMP DL,TIME_AUX        ;is the current time equal to the previous one (TIME_AUX)?
 			JE CHECK_TIME          ;if it is the same, check again
-			;if it's different, then move and draw a new frame
+			;if it reaches this point, it's because the time has passed
 
 			MOV TIME_AUX,DL        ;update time
 
 			CALL CLEAR_SCREEN      ;erase the previous frame by setting the video mode again
 
-			CALL MOVE_BULLET
+			;the drop moves before the keys are read, so a new drop starts moving on the next frame
+			CALL MOVE_BULLET       ;move the drop up (if there is one)
+			CALL MOVE_SHIP         ;move the ship, fire or exit (check for pressing of keys)
 
-			CALL DRAW_GRASS
-			CALL DRAW_SHIP
-			CALL DRAW_BULLET
+			CALL DRAW_GRASS        ;draw the grass strip first, behind everything
+			CALL DRAW_SHIP         ;draw the ship with the updated position
+			CALL DRAW_BULLET       ;draw the drop (if there is one)
 
 			JMP CHECK_TIME         ;after everything checks time again
 
@@ -139,11 +146,10 @@ CODE SEGMENT PARA 'CODE'
 	FIRE_BULLET ENDP
 
 	;moves the drop up like MOVE_BALL (ep08) moves the ball, and turns it off when it leaves the top
-	;for now, when there is no drop the ship fires a new one by itself (the space key comes in stage 3)
 	MOVE_BULLET PROC NEAR
 
 		CMP BULLET_ACTIVE,00h      ;is there a drop in the air?
-		JE AUTO_FIRE               ;no -> fire a new one
+		JE EXIT_BULLET_MOVEMENT    ;no -> there is nothing to move
 
 		MOV AX,BULLET_VELOCITY_Y
 		ADD BULLET_Y,AX            ;move the drop vertically (the velocity is negative, so it goes up)
@@ -159,12 +165,98 @@ CODE SEGMENT PARA 'CODE'
 			MOV BULLET_ACTIVE,00h
 			RET
 
-		;the new drop starts moving on the next frame
-		AUTO_FIRE:
-			CALL FIRE_BULLET
+		EXIT_BULLET_MOVEMENT:
 			RET
 
 	MOVE_BULLET ENDP
+
+	;reads the keyboard like MOVE_PADDLES (ep12): A/D move the ship, space fires, ESC exits
+	MOVE_SHIP PROC NEAR
+
+		;check if any key is being pressed (if not, exit the procedure)
+		MOV AH,01h
+		INT 16h
+		JZ EXIT_SHIP_MOVEMENT      ;ZF = 1, JZ -> Jump If Zero (no key in the buffer)
+
+		;check which key is being pressed (AL = ASCII character)
+		MOV AH,00h
+		INT 16h
+
+		;if it is 'a' or 'A' move left
+		CMP AL,61h                 ;'a'
+		JE MOVE_SHIP_LEFT
+		CMP AL,41h                 ;'A'
+		JE MOVE_SHIP_LEFT
+
+		;if it is 'd' or 'D' move right
+		CMP AL,64h                 ;'d'
+		JE MOVE_SHIP_RIGHT
+		CMP AL,44h                 ;'D'
+		JE MOVE_SHIP_RIGHT
+
+		;if it is the space bar, fire
+		CMP AL,20h                 ;' '
+		JE SHIP_FIRE
+
+		;if it is ESC, go back to DOS
+		CMP AL,1Bh                 ;ESC
+		JE EXIT_TO_DOS
+		JMP EXIT_SHIP_MOVEMENT     ;any other key is ignored
+
+		MOVE_SHIP_LEFT:
+			MOV AX,SHIP_VELOCITY
+			SUB SHIP_X,AX
+
+			MOV AX,WINDOW_BOUNDS
+			CMP SHIP_X,AX          ;SHIP_X < 0 + WINDOW_BOUNDS (Y -> the ship passed the left border)
+			JL FIX_SHIP_LEFT_POSITION
+			JMP EXIT_SHIP_MOVEMENT
+
+			FIX_SHIP_LEFT_POSITION:
+				MOV SHIP_X,AX      ;put the ship exactly on the left limit
+				JMP EXIT_SHIP_MOVEMENT
+
+		MOVE_SHIP_RIGHT:
+			MOV AX,SHIP_VELOCITY
+			ADD SHIP_X,AX
+
+			MOV AX,WINDOW_WIDTH
+			SUB AX,WINDOW_BOUNDS
+			SUB AX,SHIP_WIDTH
+			CMP SHIP_X,AX          ;SHIP_X > WINDOW_WIDTH - WINDOW_BOUNDS - SHIP_WIDTH (Y -> the ship passed the right border)
+			JG FIX_SHIP_RIGHT_POSITION
+			JMP EXIT_SHIP_MOVEMENT
+
+			FIX_SHIP_RIGHT_POSITION:
+				MOV SHIP_X,AX      ;put the ship exactly on the right limit (284)
+				JMP EXIT_SHIP_MOVEMENT
+
+		;only one drop can be in the air, so space does nothing while the drop is active
+		SHIP_FIRE:
+			CMP BULLET_ACTIVE,00h
+			JNE EXIT_SHIP_MOVEMENT
+			CALL FIRE_BULLET
+			JMP EXIT_SHIP_MOVEMENT
+
+		EXIT_TO_DOS:
+			CALL CONCLUDE_EXIT_GAME
+
+		EXIT_SHIP_MOVEMENT:
+			RET
+
+	MOVE_SHIP ENDP
+
+	;goes back to the text mode and ends the program (ep21)
+	CONCLUDE_EXIT_GAME PROC NEAR
+
+		MOV AH,00h                 ;set the configuration to video mode
+		MOV AL,02h                 ;choose text mode 80x25
+		INT 10h                    ;execute the configuration
+
+		MOV AH,4Ch                 ;terminate program
+		INT 21h                    ;go back to DOS
+
+	CONCLUDE_EXIT_GAME ENDP
 
 	;draws the drop as a white rectangle, only if it is active
 	DRAW_BULLET PROC NEAR
