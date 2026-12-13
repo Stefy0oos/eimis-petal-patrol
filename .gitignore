@@ -1,0 +1,19 @@
+# Tools from the tutorial (not ours, do not upload)
+MASM.EXE
+LINK.EXE
+# Build output
+*.OBJ
+*.obj
+*.MAP
+*.map
+*.LST
+*.lst
+*.CRF
+BUILD.LOG
+# GALAXIAN.EXE is ignored while developing; remove this line to ship the binary
+GALAXIAN.EXE
+# Folder downloaded from the tutorial (assembler tools)
+8086 ASSAMBLER/
+# DOSBox console output
+stdout.txt
+stderr.txt
