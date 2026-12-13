@@ -33,6 +33,10 @@ DATA SEGMENT PARA 'DATA'
 	FORMATION_WIDTH DW 0D8h        ;the formation is 216 pixels wide (4 gaps of 48 + one BURR of 24)
 	FORMATION_VELOCITY_X DW 02h    ;X (horizontal) velocity of the formation, positive = to the right
 	FORMATION_DROP DW 06h          ;the formation goes down 6 lines each time it bounces
+	FORMATION_START_X DW 34h       ;each new wave starts again at column 52 (like BALL_ORIGINAL_X in ep10)
+	FORMATION_START_Y DW 18h       ;each new wave starts again at line 24
+	FORMATION_SPEED DW 02h         ;speed of the current wave (2 in the first wave), without the direction
+	FORMATION_MAX_SPEED DW 04h     ;the waves stop getting faster at 4 pixels per frame
 
 	ENEMY_COLUMNS DW 05h           ;5 BURRS in each row
 	ENEMY_ROWS DW 02h              ;2 rows of BURRS
@@ -40,6 +44,8 @@ DATA SEGMENT PARA 'DATA'
 	ENEMY_ROW_GAP DW 20h           ;32 pixels between the tops of the two rows
 	ENEMY_WIDTH DW 18h             ;each BURR is 24 pixels wide
 	ENEMY_HEIGHT DW 0Eh            ;each BURR is 14 pixels high
+	ENEMY_COUNT DW 0Ah             ;10 BURRS in total (5 columns x 2 rows)
+	ENEMIES_LEFT DW 0Ah            ;how many BURRS are still alive in this wave
 
 	;one byte per BURR, row by row: 1 = alive, 0 = destroyed
 	ENEMY_ALIVE DB 01h,01h,01h,01h,01h  ;row 0 (enemies 0 to 4)
@@ -104,6 +110,10 @@ CODE SEGMENT PARA 'CODE'
 			CALL MOVE_BULLET       ;move the drop up (if there is one)
 			CALL MOVE_SHIP         ;move the ship, fire or exit (check for pressing of keys)
 			CALL MOVE_ENEMIES      ;move the formation and bounce it on the borders
+
+			;the collision is checked after everything moved and before anything is drawn
+			;a BURR that is hit was already painted black above, and now it is not drawn again
+			CALL CHECK_BULLET_ENEMY_COLLISION ;destroy the BURR touched by the drop
 
 			CALL DRAW_ENEMIES      ;draw only the BURRS that are still alive
 			CALL DRAW_SHIP         ;draw the ship with the updated position
@@ -367,6 +377,124 @@ CODE SEGMENT PARA 'CODE'
 			RET
 
 	MOVE_ENEMIES ENDP
+
+	;checks the drop against each live BURR with the rectangle test of ep14
+	;it walks through the table like DRAW_ENEMIES: SI is the index, ENEMY_X and ENEMY_Y the position
+	CHECK_BULLET_ENEMY_COLLISION PROC NEAR
+
+		;the loop below is long, so JE can not reach the end (A2053): we invert the condition and use JMP
+		CMP BULLET_ACTIVE,00h      ;is there a drop in the air?
+		JNE START_ENEMY_COLLISION  ;yes -> check the BURRS
+		JMP EXIT_ENEMY_COLLISION   ;no -> nothing can be hit
+
+		START_ENEMY_COLLISION:
+		MOV SI,00h                 ;start with the first byte of the table (enemy 0)
+		MOV AX,FORMATION_Y
+		MOV ENEMY_Y,AX             ;the first row starts at the top of the formation
+		MOV ENEMY_ROW,00h
+
+		CHECK_COLLISION_ROW:
+			MOV AX,FORMATION_X
+			MOV ENEMY_X,AX         ;each row starts at the left side of the formation
+			MOV ENEMY_COLUMN,00h
+
+			CHECK_COLLISION_COLUMN:
+				CMP ENEMY_ALIVE[SI],00h ;a destroyed BURR can not be hit
+				JE NEXT_COLLISION_ENEMY
+
+				; maxx1 > minx2 && minx1 < maxx2 && maxy1 > miny2 && miny1 < maxy2
+				; BULLET_X + BULLET_WIDTH > ENEMY_X && BULLET_X < ENEMY_X + ENEMY_WIDTH
+				; && BULLET_Y + BULLET_HEIGHT > ENEMY_Y && BULLET_Y < ENEMY_Y + ENEMY_HEIGHT
+				;as soon as one of the four fails, there is no collision with this BURR
+
+				MOV AX,BULLET_X
+				ADD AX,BULLET_WIDTH
+				CMP AX,ENEMY_X
+				JNG NEXT_COLLISION_ENEMY ;the right side of the drop is not past the left side of the BURR
+
+				MOV AX,ENEMY_X
+				ADD AX,ENEMY_WIDTH
+				CMP BULLET_X,AX
+				JNL NEXT_COLLISION_ENEMY ;the left side of the drop is not before the right side of the BURR
+
+				MOV AX,BULLET_Y
+				ADD AX,BULLET_HEIGHT
+				CMP AX,ENEMY_Y
+				JNG NEXT_COLLISION_ENEMY ;the bottom of the drop is not below the top of the BURR
+
+				MOV AX,ENEMY_Y
+				ADD AX,ENEMY_HEIGHT
+				CMP BULLET_Y,AX
+				JNL NEXT_COLLISION_ENEMY ;the top of the drop is not above the bottom of the BURR
+
+				;if it reaches this point, the drop is touching this BURR
+				MOV ENEMY_ALIVE[SI],00h ;the BURR is destroyed, DRAW_ENEMIES will skip it
+				MOV BULLET_ACTIVE,00h  ;the drop disappears, so one drop breaks only one BURR
+
+				DEC ENEMIES_LEFT       ;one BURR less in this wave
+				CMP ENEMIES_LEFT,00h   ;was it the last one?
+				JNE EXIT_ENEMY_COLLISION
+				CALL START_NEW_WAVE    ;yes -> the next wave appears
+				RET
+
+				NEXT_COLLISION_ENEMY:
+				INC SI                 ;go to the next byte of the table
+				MOV AX,ENEMY_COLUMN_GAP
+				ADD ENEMY_X,AX         ;the next BURR is 48 pixels to the right
+
+				INC ENEMY_COLUMN
+				MOV AX,ENEMY_COLUMN    ;ENEMY_COLUMN >= ENEMY_COLUMNS (Y -> next row, N -> next BURR of this row)
+				CMP AX,ENEMY_COLUMNS
+				JGE NEXT_COLLISION_ROW ;the start of the column loop is too far for JL (A2053), so we use JMP
+				JMP CHECK_COLLISION_COLUMN
+
+			NEXT_COLLISION_ROW:
+			MOV AX,ENEMY_ROW_GAP
+			ADD ENEMY_Y,AX             ;the next row is 32 lines lower
+
+			INC ENEMY_ROW
+			MOV AX,ENEMY_ROW           ;ENEMY_ROW >= ENEMY_ROWS (Y -> no BURR was hit, N -> check the next row)
+			CMP AX,ENEMY_ROWS
+			JGE EXIT_ENEMY_COLLISION   ;the start of the row loop is too far for JL (A2053), so we use JMP
+			JMP CHECK_COLLISION_ROW
+
+		EXIT_ENEMY_COLLISION:
+			RET
+
+	CHECK_BULLET_ENEMY_COLLISION ENDP
+
+	;brings back the 10 BURRS at the start position, like RESET_BALL_POSITION (ep10) does with the ball
+	;each wave moves 1 pixel per frame faster than the one before, up to FORMATION_MAX_SPEED
+	START_NEW_WAVE PROC NEAR
+
+		;put a 1 (alive) in every byte of ENEMY_ALIVE
+		MOV SI,00h
+		REVIVE_ENEMY:
+			MOV ENEMY_ALIVE[SI],01h
+			INC SI
+			CMP SI,ENEMY_COUNT     ;SI < ENEMY_COUNT (Y -> revive the next BURR)
+			JL REVIVE_ENEMY
+
+		MOV AX,ENEMY_COUNT
+		MOV ENEMIES_LEFT,AX        ;the new wave has 10 BURRS again
+
+		MOV AX,FORMATION_START_X
+		MOV FORMATION_X,AX
+		MOV AX,FORMATION_START_Y
+		MOV FORMATION_Y,AX
+
+		MOV AX,FORMATION_SPEED
+		CMP AX,FORMATION_MAX_SPEED ;FORMATION_SPEED >= FORMATION_MAX_SPEED (Y -> keep the same speed)
+		JGE SET_WAVE_VELOCITY
+		INC FORMATION_SPEED        ;one pixel per frame faster
+
+		;the velocity may be negative after the last bounce, the new wave always starts to the right
+		SET_WAVE_VELOCITY:
+			MOV AX,FORMATION_SPEED
+			MOV FORMATION_VELOCITY_X,AX
+
+		RET
+	START_NEW_WAVE ENDP
 
 	;paints each live BURR black at its current position, before the formation moves
 	;it uses the same walk through the table as DRAW_ENEMIES, so that walk is not written twice
