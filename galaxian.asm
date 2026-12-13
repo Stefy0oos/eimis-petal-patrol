@@ -13,6 +13,7 @@ DATA SEGMENT PARA 'DATA'
 
 	TIME_AUX DB 0                  ;variable used when checking if the time has changed
 
+	SHIP_START_X DW 92h            ;each new game starts with the ship at column 146 (like BALL_ORIGINAL_X)
 	SHIP_X DW 92h                  ;X position (column) of Eimi's ship (146)
 	SHIP_Y DW 0B1h                 ;Y position (line) of Eimi's ship (177), so she ends just above the grass (177 + 19 = 196)
 	SHIP_WIDTH DW 1Ch              ;the ship is 28 pixels wide
@@ -43,6 +44,7 @@ DATA SEGMENT PARA 'DATA'
 	SHOOTER_Y DW 0                 ;Y position of the BURR closest to Eimi
 
 	GAME_ACTIVE DB 1               ;is the game active? (1 -> Yes, 0 -> No (game over))
+	CURRENT_SCENE DB 0             ;the index of the current scene (0 -> main menu, 1 -> game)
 
 	;the BURRS move together: only the formation has a position, each enemy is placed from it
 	FORMATION_X DW 34h             ;X position (column) of the top left corner of the formation (52)
@@ -52,6 +54,7 @@ DATA SEGMENT PARA 'DATA'
 	FORMATION_DROP DW 06h          ;the formation goes down 6 lines each time it bounces
 	FORMATION_START_X DW 34h       ;each new wave starts again at column 52 (like BALL_ORIGINAL_X in ep10)
 	FORMATION_START_Y DW 18h       ;each new wave starts again at line 24
+	FORMATION_START_SPEED DW 02h   ;speed of the first wave, a new game goes back to it
 	FORMATION_SPEED DW 02h         ;speed of the current wave (2 in the first wave), without the direction
 	FORMATION_MAX_SPEED DW 04h     ;the waves stop getting faster at 4 pixels per frame
 
@@ -84,7 +87,22 @@ DATA SEGMENT PARA 'DATA'
 	TEXT_SCORE DB 'FLOWERS '       ;label of the score (row 0, column 1)
 	TEXT_SCORE_DIGITS DB '00000','$' ;the five digits of the score, with zeros on the left
 
-	GRASS_Y DW 0C4h               ;Y position (line) of the pink grass strip (196)
+	;texts of the title screen and the game over screen (each one is printed at its own row and column)
+	TEXT_MAIN_MENU_TITLE DB "EIMI'S PETAL PATROL",'$'           ;row 5, column 10
+	TEXT_MAIN_MENU_CONTROLS DB 'A/D MOVE  SPACE FIRE','$'       ;row 10, column 10
+	TEXT_MAIN_MENU_CHARGE DB 'WAIT FOR CYAN TO DOUBLE POINTS','$' ;row 12, column 5
+	TEXT_MAIN_MENU_START DB 'PRESS SPACE TO START','$'          ;row 16, column 10
+	TEXT_MAIN_MENU_EXIT DB 'ESC EXIT','$'                       ;row 18, column 16
+	TEXT_GAME_OVER_TITLE DB 'GAME OVER, EIMI','$'               ;row 7, column 12
+	TEXT_GAME_OVER_SCORE DB 'FINAL SCORE ','$'                  ;row 11, column 11 (the digits go at column 23)
+	TEXT_GAME_OVER_OPTIONS DB 'R RESTART  E MENU  ESC EXIT','$' ;row 16, column 6
+
+	;parameters for PRINT_TEXT, filled before each call
+	TEXT_ROW DB 0                  ;row of the text (0 to 24)
+	TEXT_COLUMN DB 0               ;column of the text (0 to 39 in mode 04h)
+	TEXT_POINTER DW 0              ;address of the first character of the text (it must end with '$')
+
+	GRASS_Y DW 0C4h              ;Y position (line) of the pink grass strip (196)
 	GRASS_WIDTH DW 140h            ;the grass covers the whole width of the window (320)
 	GRASS_HEIGHT DW 04h            ;the grass is 4 lines high
 
@@ -109,11 +127,14 @@ CODE SEGMENT PARA 'CODE'
 	POP AX                          ;release the top item from the stack to the AX register
 	POP AX                          ;release the top item from the stack to the AX register
 
-		;improvement over the tutorial: the screen is cleared only once, not on every frame
-		CALL CLEAR_SCREEN          ;set initial video mode configurations
-		CALL DRAW_GRASS            ;the grass never moves, so it is drawn only once
+		;the program starts on the title screen (CURRENT_SCENE = 0), which sets the video mode
+		;the screen of the game is cleared and the grass drawn by RESET_GAME, once per game
 
 		CHECK_TIME:                ;time checking loop
+
+			;like ep20: the scene decides what this turn of the loop does
+			CMP CURRENT_SCENE,00h  ;are we on the title screen?
+			JE SHOW_MAIN_MENU
 
 			MOV AH,2Ch             ;get the system time
 			INT 21h                ;CH = hour CL = minute DH = second DL = 1/100 seconds
@@ -160,15 +181,20 @@ CODE SEGMENT PARA 'CODE'
 
 			JMP CHECK_TIME         ;after everything checks time again
 
-			;for now losing goes back to DOS, the game over screen comes in the next stage
+			;the menus wait for a valid key inside, so when they return the scene is already decided
 			SHOW_GAME_OVER:
-				CALL CONCLUDE_EXIT_GAME
+				CALL DRAW_GAME_OVER_MENU
+				JMP CHECK_TIME
+
+			SHOW_MAIN_MENU:
+				CALL DRAW_MAIN_MENU
+				JMP CHECK_TIME
 
 		RET
 	MAIN ENDP
 
 	;sets CGA mode 04h (this also erases the screen), the background color and the bright palette
-	;called only once when the game starts, the frames erase only the figures that move
+	;called only when a screen begins (title, game over, new game), the frames erase only the figures that move
 	CLEAR_SCREEN PROC NEAR
 		MOV AH,00h                 ;set the configuration to video mode
 		MOV AL,04h                 ;choose CGA mode 04h (320x200, 4 colors)
@@ -1165,6 +1191,171 @@ CODE SEGMENT PARA 'CODE'
 
 		RET
 	DRAW_SHIP ENDP
+
+	;sets the cursor at (TEXT_ROW, TEXT_COLUMN) and prints the text at TEXT_POINTER (ep16)
+	;the menus print eight texts, so the cursor and string services are written only here
+	PRINT_TEXT PROC NEAR
+
+		MOV AH,02h                 ;set cursor position
+		MOV BH,00h                 ;set page number
+		MOV DH,TEXT_ROW            ;set row
+		MOV DL,TEXT_COLUMN         ;set column
+		INT 10h
+
+		MOV AH,09h                 ;write string to standard output
+		MOV DX,TEXT_POINTER        ;give DX a pointer to the string
+		INT 21h                    ;print the string until the '$'
+
+		RET
+	PRINT_TEXT ENDP
+
+	;draws the title screen once and waits for a key, like DRAW_MAIN_MENU (ep20)
+	;the texts are drawn before the wait loop, so they are not drawn again and do not flicker
+	DRAW_MAIN_MENU PROC NEAR
+
+		CALL CLEAR_SCREEN          ;erase the screen by setting the video mode again
+
+		MOV TEXT_ROW,05h
+		MOV TEXT_COLUMN,0Ah
+		LEA AX,TEXT_MAIN_MENU_TITLE
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;EIMI'S PETAL PATROL
+
+		MOV TEXT_ROW,0Ah
+		MOV TEXT_COLUMN,0Ah
+		LEA AX,TEXT_MAIN_MENU_CONTROLS
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;A/D MOVE  SPACE FIRE
+
+		MOV TEXT_ROW,0Ch
+		MOV TEXT_COLUMN,05h
+		LEA AX,TEXT_MAIN_MENU_CHARGE
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;WAIT FOR CYAN TO DOUBLE POINTS
+
+		MOV TEXT_ROW,10h
+		MOV TEXT_COLUMN,0Ah
+		LEA AX,TEXT_MAIN_MENU_START
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;PRESS SPACE TO START
+
+		MOV TEXT_ROW,12h
+		MOV TEXT_COLUMN,10h
+		LEA AX,TEXT_MAIN_MENU_EXIT
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;ESC EXIT
+
+		MAIN_MENU_WAIT_FOR_KEY:
+			MOV AH,00h             ;wait for a key press (AL = ASCII character)
+			INT 16h
+
+			CMP AL,20h             ;' '
+			JE START_GAME
+			CMP AL,1Bh             ;ESC
+			JE EXIT_FROM_MAIN_MENU
+			JMP MAIN_MENU_WAIT_FOR_KEY ;any other key is ignored
+
+		START_GAME:
+			CALL RESET_GAME        ;new game, the scene changes to 1
+			RET
+
+		EXIT_FROM_MAIN_MENU:
+			CALL CONCLUDE_EXIT_GAME
+
+	DRAW_MAIN_MENU ENDP
+
+	;draws the game over screen once with the final score and waits for a key (ep18, ep19)
+	DRAW_GAME_OVER_MENU PROC NEAR
+
+		CALL CLEAR_SCREEN          ;erase the screen by setting the video mode again
+
+		MOV TEXT_ROW,07h
+		MOV TEXT_COLUMN,0Ch
+		LEA AX,TEXT_GAME_OVER_TITLE
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;GAME OVER, EIMI
+
+		MOV TEXT_ROW,0Bh
+		MOV TEXT_COLUMN,0Bh
+		LEA AX,TEXT_GAME_OVER_SCORE
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;FINAL SCORE
+
+		;the digits were written by UPDATE_SCORE_TEXT during the game, so they are the final score
+		MOV TEXT_ROW,0Bh
+		MOV TEXT_COLUMN,17h        ;column 23 = 11 + 12 characters of 'FINAL SCORE '
+		LEA AX,TEXT_SCORE_DIGITS
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;the five digits of the score
+
+		MOV TEXT_ROW,10h
+		MOV TEXT_COLUMN,06h
+		LEA AX,TEXT_GAME_OVER_OPTIONS
+		MOV TEXT_POINTER,AX
+		CALL PRINT_TEXT            ;R RESTART  E MENU  ESC EXIT
+
+		;ep19 returns with any key and draws the menu again, here we wait inside until a valid key
+		GAME_OVER_WAIT_FOR_KEY:
+			MOV AH,00h             ;wait for a key press (AL = ASCII character)
+			INT 16h
+
+			;if the key is either 'R' or 'r', restart the game
+			CMP AL,'R'
+			JE RESTART_GAME
+			CMP AL,'r'
+			JE RESTART_GAME
+
+			;if the key is either 'E' or 'e', go back to the title screen
+			CMP AL,'E'
+			JE EXIT_TO_MAIN_MENU
+			CMP AL,'e'
+			JE EXIT_TO_MAIN_MENU
+
+			CMP AL,1Bh             ;ESC
+			JE EXIT_FROM_GAME_OVER
+			JMP GAME_OVER_WAIT_FOR_KEY ;any other key is ignored
+
+		RESTART_GAME:
+			CALL RESET_GAME
+			RET
+
+		EXIT_TO_MAIN_MENU:
+			MOV CURRENT_SCENE,00h  ;the main loop will show the title screen
+			RET
+
+		EXIT_FROM_GAME_OVER:
+			CALL CONCLUDE_EXIT_GAME
+
+	DRAW_GAME_OVER_MENU ENDP
+
+	;puts everything as it was at the start of the first game, like RESET_BALL_POSITION (ep10)
+	;and PLAYER_ONE_POINTS = 0 (ep19), then clears the screen and draws the grass once
+	RESET_GAME PROC NEAR
+
+		MOV AX,SHIP_START_X
+		MOV SHIP_X,AX              ;Eimi goes back to the center
+
+		MOV BULLET_ACTIVE,00h      ;no drop in the air
+
+		;START_NEW_WAVE revives the BURRS, puts the formation at the start and removes the spike
+		;but it also makes the wave faster, so after it we put the speed of the first wave back
+		CALL START_NEW_WAVE
+		MOV AX,FORMATION_START_SPEED
+		MOV FORMATION_SPEED,AX
+		MOV FORMATION_VELOCITY_X,AX ;positive, so the formation starts moving to the right
+
+		MOV SCORE,00h
+		CALL UPDATE_SCORE_TEXT     ;the digits go back to '00000'
+		MOV SCORE_CHANGED,01h      ;DRAW_UI prints the score on the first frame
+
+		MOV GAME_ACTIVE,01h        ;the game is running
+		MOV CURRENT_SCENE,01h      ;the main loop runs the frames of the game
+
+		CALL CLEAR_SCREEN          ;erase the menu texts
+		CALL DRAW_GRASS            ;the grass never moves, so it is drawn only once per game
+
+		RET
+	RESET_GAME ENDP
 
 CODE ENDS
 END
