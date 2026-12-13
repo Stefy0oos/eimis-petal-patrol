@@ -14,8 +14,9 @@ DATA SEGMENT PARA 'DATA'
 	TIME_AUX DB 0                  ;variable used when checking if the time has changed
 
 	SHIP_X DW 92h                  ;X position (column) of Eimi's ship (146)
-	SHIP_Y DW 0B0h                 ;Y position (line) of Eimi's ship (176)
+	SHIP_Y DW 0B1h                 ;Y position (line) of Eimi's ship (177), so she ends just above the grass (177 + 19 = 196)
 	SHIP_WIDTH DW 1Ch              ;the ship is 28 pixels wide
+	SHIP_HEIGHT DW 13h             ;the ship is 19 pixels high
 	SHIP_VELOCITY DW 04h           ;each key press moves the ship 4 pixels
 
 	BULLET_X DW 0                  ;X position (column) of Eimi's water drop
@@ -26,7 +27,32 @@ DATA SEGMENT PARA 'DATA'
 	BULLET_ACTIVE DB 0             ;1 = the drop is in the air, 0 = there is no drop
 	BULLET_TOP_LIMIT DW 08h        ;the drop disappears above this line (lines 0-7 are for the score)
 
-	GRASS_Y DW 0C4h                ;Y position (line) of the pink grass strip (196)
+	;the BURRS move together: only the formation has a position, each enemy is placed from it
+	FORMATION_X DW 34h             ;X position (column) of the top left corner of the formation (52)
+	FORMATION_Y DW 18h             ;Y position (line) of the top left corner of the formation (24)
+	FORMATION_WIDTH DW 0D8h        ;the formation is 216 pixels wide (4 gaps of 48 + one BURR of 24)
+	FORMATION_VELOCITY_X DW 02h    ;X (horizontal) velocity of the formation, positive = to the right
+	FORMATION_DROP DW 06h          ;the formation goes down 6 lines each time it bounces
+
+	ENEMY_COLUMNS DW 05h           ;5 BURRS in each row
+	ENEMY_ROWS DW 02h              ;2 rows of BURRS
+	ENEMY_COLUMN_GAP DW 30h        ;48 pixels between the left sides of two neighbour columns
+	ENEMY_ROW_GAP DW 20h           ;32 pixels between the tops of the two rows
+	ENEMY_WIDTH DW 18h             ;each BURR is 24 pixels wide
+	ENEMY_HEIGHT DW 0Eh            ;each BURR is 14 pixels high
+
+	;one byte per BURR, row by row: 1 = alive, 0 = destroyed
+	ENEMY_ALIVE DB 01h,01h,01h,01h,01h  ;row 0 (enemies 0 to 4)
+	            DB 01h,01h,01h,01h,01h  ;row 1 (enemies 5 to 9)
+
+	;used by DRAW_ENEMIES while it walks through the table
+	ENEMY_X DW 0                   ;X position (column) of the BURR being drawn
+	ENEMY_Y DW 0                   ;Y position (line) of the BURR being drawn
+	ENEMY_COLUMN DW 0              ;column of the BURR being drawn (0 to 4)
+	ENEMY_ROW DW 0                 ;row of the BURR being drawn (0 to 1)
+	ENEMIES_ERASE_MODE DB 0        ;1 = DRAW_ENEMIES paints each live BURR black instead of drawing it
+
+	GRASS_Y DW 0C4h               ;Y position (line) of the pink grass strip (196)
 	GRASS_WIDTH DW 140h            ;the grass covers the whole width of the window (320)
 	GRASS_HEIGHT DW 04h            ;the grass is 4 lines high
 
@@ -51,7 +77,9 @@ CODE SEGMENT PARA 'CODE'
 	POP AX                          ;release the top item from the stack to the AX register
 	POP AX                          ;release the top item from the stack to the AX register
 
+		;improvement over the tutorial: the screen is cleared only once, not on every frame
 		CALL CLEAR_SCREEN          ;set initial video mode configurations
+		CALL DRAW_GRASS            ;the grass never moves, so it is drawn only once
 
 		CHECK_TIME:                ;time checking loop
 
@@ -64,13 +92,20 @@ CODE SEGMENT PARA 'CODE'
 
 			MOV TIME_AUX,DL        ;update time
 
-			CALL CLEAR_SCREEN      ;erase the previous frame by setting the video mode again
+			;improvement over the tutorial: the tutorial (ep08) sets the video mode again on every
+			;frame, which turns the whole screen black for a moment and makes it flicker
+			;here only the figures that move are painted black at their current position
+			;everything is erased before anything is drawn, so no figure erases a part of another
+			CALL ERASE_BULLET      ;paint the drop black (if there is one)
+			CALL ERASE_SHIP        ;paint the ship black
+			CALL ERASE_ENEMIES     ;paint each live BURR black
 
 			;the drop moves before the keys are read, so a new drop starts moving on the next frame
 			CALL MOVE_BULLET       ;move the drop up (if there is one)
 			CALL MOVE_SHIP         ;move the ship, fire or exit (check for pressing of keys)
+			CALL MOVE_ENEMIES      ;move the formation and bounce it on the borders
 
-			CALL DRAW_GRASS        ;draw the grass strip first, behind everything
+			CALL DRAW_ENEMIES      ;draw only the BURRS that are still alive
 			CALL DRAW_SHIP         ;draw the ship with the updated position
 			CALL DRAW_BULLET       ;draw the drop (if there is one)
 
@@ -80,6 +115,7 @@ CODE SEGMENT PARA 'CODE'
 	MAIN ENDP
 
 	;sets CGA mode 04h (this also erases the screen), the background color and the bright palette
+	;called only once when the game starts, the frames erase only the figures that move
 	CLEAR_SCREEN PROC NEAR
 		MOV AH,00h                 ;set the configuration to video mode
 		MOV AL,04h                 ;choose CGA mode 04h (320x200, 4 colors)
@@ -129,15 +165,16 @@ CODE SEGMENT PARA 'CODE'
 		RET
 	DRAW_RECT ENDP
 
-	;puts a new drop just above the nozzle of the ship and marks it as active
+	;puts a new drop just above the antennas of the ship and marks it as active
 	FIRE_BULLET PROC NEAR
 
+		;the antennas are the nozzle: the 4 pixel drop covers columns 12 to 15, centered between them
 		MOV AX,SHIP_X
-		ADD AX,0Ch                 ;the nozzle starts 12 columns to the right of SHIP_X
+		ADD AX,0Ch                 ;the drop starts 12 columns to the right of SHIP_X
 		MOV BULLET_X,AX
 
 		MOV AX,SHIP_Y
-		SUB AX,BULLET_HEIGHT       ;the bottom of the drop touches the top of the nozzle
+		SUB AX,BULLET_HEIGHT       ;the bottom of the drop touches the top of the antennas (SHIP_Y - 14)
 		MOV BULLET_Y,AX
 
 		MOV BULLET_ACTIVE,01h      ;the drop is now in the air
@@ -280,6 +317,227 @@ CODE SEGMENT PARA 'CODE'
 
 	DRAW_BULLET ENDP
 
+	;paints the drop black at its current position (only if it is active), before it moves
+	ERASE_BULLET PROC NEAR
+
+		CMP BULLET_ACTIVE,00h      ;if there is no drop, there is nothing to erase
+		JE ERASE_BULLET_END
+
+		MOV AX,BULLET_X
+		MOV RECT_X,AX
+		MOV AX,BULLET_Y
+		MOV RECT_Y,AX
+		MOV AX,BULLET_WIDTH
+		MOV RECT_WIDTH,AX
+		MOV AX,BULLET_HEIGHT
+		MOV RECT_HEIGHT,AX
+		MOV RECT_COLOR,00h         ;color 0 = background color
+		CALL DRAW_RECT
+
+		ERASE_BULLET_END:
+			RET
+
+	ERASE_BULLET ENDP
+
+	;moves the formation like MOVE_BALL (ep09) moves the ball in X, bouncing on the side borders
+	MOVE_ENEMIES PROC NEAR
+
+		MOV AX,FORMATION_VELOCITY_X
+		ADD FORMATION_X,AX         ;move the formation horizontally
+
+		MOV AX,WINDOW_BOUNDS
+		CMP FORMATION_X,AX         ;FORMATION_X <= 0 + WINDOW_BOUNDS (Y -> touched the left border)
+		JLE BOUNCE_FORMATION
+
+		MOV AX,WINDOW_WIDTH
+		SUB AX,WINDOW_BOUNDS
+		SUB AX,FORMATION_WIDTH
+		CMP FORMATION_X,AX         ;FORMATION_X >= WINDOW_WIDTH - WINDOW_BOUNDS - FORMATION_WIDTH (Y -> touched the right border)
+		JGE BOUNCE_FORMATION
+
+		RET
+
+		;in both cases AX holds the border that was touched (8 on the left, 96 on the right)
+		;we go down on every bounce so the BURRS get closer to the ship each time
+		BOUNCE_FORMATION:
+			MOV FORMATION_X,AX     ;put the formation exactly on the border
+			NEG FORMATION_VELOCITY_X ;invert the direction: FORMATION_VELOCITY_X = - FORMATION_VELOCITY_X
+			MOV AX,FORMATION_DROP
+			ADD FORMATION_Y,AX     ;go down 6 lines
+			RET
+
+	MOVE_ENEMIES ENDP
+
+	;paints each live BURR black at its current position, before the formation moves
+	;it uses the same walk through the table as DRAW_ENEMIES, so that walk is not written twice
+	ERASE_ENEMIES PROC NEAR
+
+		MOV ENEMIES_ERASE_MODE,01h ;DRAW_ENEMIES will paint black rectangles instead of BURRS
+		CALL DRAW_ENEMIES
+		MOV ENEMIES_ERASE_MODE,00h ;the next call to DRAW_ENEMIES draws the BURRS again
+
+		RET
+	ERASE_ENEMIES ENDP
+
+	;walks through ENEMY_ALIVE row by row and draws each BURR that is still alive
+	;(or paints it black when ENEMIES_ERASE_MODE = 1, see ERASE_ENEMIES)
+	;SI is the index of the table (0 to 9), ENEMY_COLUMN and ENEMY_ROW say where that BURR goes
+	DRAW_ENEMIES PROC NEAR
+
+		MOV SI,00h                 ;start with the first byte of the table (enemy 0)
+		MOV AX,FORMATION_Y
+		MOV ENEMY_Y,AX             ;the first row starts at the top of the formation
+		MOV ENEMY_ROW,00h
+
+		DRAW_ENEMIES_ROW:
+			MOV AX,FORMATION_X
+			MOV ENEMY_X,AX         ;each row starts at the left side of the formation
+			MOV ENEMY_COLUMN,00h
+
+			DRAW_ENEMIES_COLUMN:
+				CMP ENEMY_ALIVE[SI],00h ;is this BURR destroyed?
+				JE NEXT_ENEMY      ;yes -> do not draw it
+
+				CMP ENEMIES_ERASE_MODE,01h ;are we erasing instead of drawing?
+				JE ERASE_ONE_ENEMY ;yes -> paint it black
+				CALL DRAW_ENEMY    ;no -> draw it at (ENEMY_X, ENEMY_Y)
+				JMP NEXT_ENEMY
+
+				;one black rectangle of the size of the BURR covers all its parts
+				ERASE_ONE_ENEMY:
+				MOV AX,ENEMY_X
+				MOV RECT_X,AX
+				MOV AX,ENEMY_Y
+				MOV RECT_Y,AX
+				MOV AX,ENEMY_WIDTH
+				MOV RECT_WIDTH,AX
+				MOV AX,ENEMY_HEIGHT
+				MOV RECT_HEIGHT,AX
+				MOV RECT_COLOR,00h ;color 0 = background color
+				CALL DRAW_RECT
+
+				NEXT_ENEMY:
+				INC SI             ;go to the next byte of the table
+				MOV AX,ENEMY_COLUMN_GAP
+				ADD ENEMY_X,AX     ;the next BURR is 48 pixels to the right
+
+				INC ENEMY_COLUMN
+				MOV AX,ENEMY_COLUMN ;ENEMY_COLUMN < ENEMY_COLUMNS (Y -> next BURR of this row, N -> next row)
+				CMP AX,ENEMY_COLUMNS
+				JL DRAW_ENEMIES_COLUMN
+
+			MOV AX,ENEMY_ROW_GAP
+			ADD ENEMY_Y,AX         ;the next row is 32 lines lower
+
+			INC ENEMY_ROW
+			MOV AX,ENEMY_ROW       ;ENEMY_ROW < ENEMY_ROWS (Y -> draw the next row, N -> we exit this procedure)
+			CMP AX,ENEMY_ROWS
+			JL DRAW_ENEMIES_ROW
+
+		RET
+	DRAW_ENEMIES ENDP
+
+	;draws one BURR (24x14) at (ENEMY_X, ENEMY_Y) with eight rectangles
+	;the pink parts go first and the black eyes and mouth are drawn on top of them
+	DRAW_ENEMY PROC NEAR
+
+		;body (2, 2, 20, 10) in pink
+		MOV AX,ENEMY_X
+		ADD AX,02h
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,02h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,14h         ;20 pixels wide
+		MOV RECT_HEIGHT,0Ah        ;10 pixels high
+		MOV RECT_COLOR,02h         ;color 2 of bright palette 1 = light magenta (pink)
+		CALL DRAW_RECT
+
+		;top (6, 0, 12, 2) in pink
+		MOV AX,ENEMY_X
+		ADD AX,06h
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		MOV RECT_Y,AX              ;the top is on the first line of the BURR
+		MOV RECT_WIDTH,0Ch
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,02h
+		CALL DRAW_RECT
+
+		;cheeks (0, 5, 24, 4) in pink, the widest part of the BURR
+		MOV AX,ENEMY_X
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,05h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,18h         ;24 pixels wide
+		MOV RECT_HEIGHT,04h
+		MOV RECT_COLOR,02h
+		CALL DRAW_RECT
+
+		;left spike (4, 12, 4, 2) in pink
+		MOV AX,ENEMY_X
+		ADD AX,04h
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,0Ch
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,02h
+		CALL DRAW_RECT
+
+		;right spike (16, 12, 4, 2) in pink
+		MOV AX,ENEMY_X
+		ADD AX,10h
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,0Ch
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,02h
+		CALL DRAW_RECT
+
+		;left eye (7, 4, 3, 3) in black
+		MOV AX,ENEMY_X
+		ADD AX,07h
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,04h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,03h
+		MOV RECT_HEIGHT,03h
+		MOV RECT_COLOR,00h         ;color 0 = background color
+		CALL DRAW_RECT
+
+		;right eye (14, 4, 3, 3) in black
+		MOV AX,ENEMY_X
+		ADD AX,0Eh
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,04h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,03h
+		MOV RECT_HEIGHT,03h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		;mouth (10, 9, 4, 1) in black
+		MOV AX,ENEMY_X
+		ADD AX,0Ah
+		MOV RECT_X,AX
+		MOV AX,ENEMY_Y
+		ADD AX,09h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,01h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		RET
+	DRAW_ENEMY ENDP
+
 	;draws the pink grass strip at the bottom of the screen, before the other figures
 	DRAW_GRASS PROC NEAR
 
@@ -296,53 +554,155 @@ CODE SEGMENT PARA 'CODE'
 		RET
 	DRAW_GRASS ENDP
 
-	;draws Eimi's watering ship (28x16) with four rectangles
-	;each rectangle is placed relative to the top left corner (SHIP_X, SHIP_Y)
-	DRAW_SHIP PROC NEAR
+	;paints the whole ship black at its current position, before it moves
+	ERASE_SHIP PROC NEAR
 
-		;base (0, 10, 28, 6) in white
 		MOV AX,SHIP_X
 		MOV RECT_X,AX
 		MOV AX,SHIP_Y
-		ADD AX,0Ah                 ;the base starts 10 lines below the top
 		MOV RECT_Y,AX
-		MOV RECT_WIDTH,1Ch         ;28 pixels wide
-		MOV RECT_HEIGHT,06h        ;6 pixels high
+		MOV AX,SHIP_WIDTH
+		MOV RECT_WIDTH,AX
+		MOV AX,SHIP_HEIGHT
+		MOV RECT_HEIGHT,AX
+		MOV RECT_COLOR,00h         ;color 0 = background color
+		CALL DRAW_RECT
+
+		RET
+	ERASE_SHIP ENDP
+
+	;draws Eimi the bee seen from the front (28x19) with eleven rectangles
+	;each rectangle is placed relative to the top left corner (SHIP_X, SHIP_Y)
+	;the white parts go first, then the black stripes and eyes and the pink cheeks on top of them
+	DRAW_SHIP PROC NEAR
+
+		;left wing (0, 2, 6, 7) in white
+		MOV AX,SHIP_X
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,02h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,06h
+		MOV RECT_HEIGHT,07h
 		MOV RECT_COLOR,03h         ;color 3 of palette 1 = white
 		CALL DRAW_RECT
 
-		;cockpit (8, 4, 12, 6) in white
+		;right wing (22, 2, 6, 7) in white
 		MOV AX,SHIP_X
-		ADD AX,08h
+		ADD AX,16h
 		MOV RECT_X,AX
 		MOV AX,SHIP_Y
-		ADD AX,04h
+		ADD AX,02h
 		MOV RECT_Y,AX
-		MOV RECT_WIDTH,0Ch
-		MOV RECT_HEIGHT,06h
+		MOV RECT_WIDTH,06h
+		MOV RECT_HEIGHT,07h
 		MOV RECT_COLOR,03h
 		CALL DRAW_RECT
 
-		;Eimi's face mark (10, 6, 8, 2) in color 0, so the background shows through the cockpit
+		;body (7, 5, 14, 14) in white, it reaches the bottom line of the ship
 		MOV AX,SHIP_X
-		ADD AX,0Ah
+		ADD AX,07h
 		MOV RECT_X,AX
 		MOV AX,SHIP_Y
-		ADD AX,06h
+		ADD AX,05h
 		MOV RECT_Y,AX
-		MOV RECT_WIDTH,08h
+		MOV RECT_WIDTH,0Eh         ;14 pixels wide
+		MOV RECT_HEIGHT,0Eh        ;14 pixels high
+		MOV RECT_COLOR,03h
+		CALL DRAW_RECT
+
+		;upper stripe (7, 12, 14, 2) in black
+		MOV AX,SHIP_X
+		ADD AX,07h
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,0Ch
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,0Eh
 		MOV RECT_HEIGHT,02h
 		MOV RECT_COLOR,00h         ;color 0 = background color
 		CALL DRAW_RECT
 
-		;nozzle (12, 0, 4, 4) in white (it will turn cyan when the shot is charged)
+		;lower stripe (7, 15, 14, 2) in black
 		MOV AX,SHIP_X
-		ADD AX,0Ch
+		ADD AX,07h
 		MOV RECT_X,AX
 		MOV AX,SHIP_Y
-		MOV RECT_Y,AX              ;the nozzle is on the top line of the ship
-		MOV RECT_WIDTH,04h
-		MOV RECT_HEIGHT,04h
+		ADD AX,0Fh
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,0Eh
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		;left eye (10, 7, 2, 3) in black
+		MOV AX,SHIP_X
+		ADD AX,0Ah
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,07h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,03h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		;right eye (16, 7, 2, 3) in black
+		MOV AX,SHIP_X
+		ADD AX,10h
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,07h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,03h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		;left cheek (8, 10, 2, 2) in pink
+		MOV AX,SHIP_X
+		ADD AX,08h
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,0Ah
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,02h         ;color 2 of bright palette 1 = light magenta (pink)
+		CALL DRAW_RECT
+
+		;right cheek (18, 10, 2, 2) in pink
+		MOV AX,SHIP_X
+		ADD AX,12h
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,0Ah
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,02h
+		MOV RECT_COLOR,02h
+		CALL DRAW_RECT
+
+		;the antennas are the nozzle of the watering ship (they will turn cyan when the shot is charged)
+		;left antenna (11, 0, 2, 5) in white
+		MOV AX,SHIP_X
+		ADD AX,0Bh
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		MOV RECT_Y,AX              ;the antennas start on the top line of the ship
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,05h
+		MOV RECT_COLOR,03h
+		CALL DRAW_RECT
+
+		;right antenna (15, 0, 2, 5) in white
+		MOV AX,SHIP_X
+		ADD AX,0Fh
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,05h
 		MOV RECT_COLOR,03h
 		CALL DRAW_RECT
 
