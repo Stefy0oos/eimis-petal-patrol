@@ -58,6 +58,15 @@ DATA SEGMENT PARA 'DATA'
 	ENEMY_ROW DW 0                 ;row of the BURR being drawn (0 to 1)
 	ENEMIES_ERASE_MODE DB 0        ;1 = DRAW_ENEMIES paints each live BURR black instead of drawing it
 
+	SCORE DW 0                     ;points of the game (a DW, so it can go up to 65535)
+	POINTS_PER_BURR DW 0Ah         ;a BURR broken with a normal drop is worth 10 points
+	SCORE_CHANGED DB 01h           ;1 = the score text must be printed again (1 at the start, so it is printed once)
+
+	;the two texts are next to each other in memory and only the second one ends with '$'
+	;so printing TEXT_SCORE prints 'FLOWERS 00000', and UPDATE_SCORE_TEXT only changes the digits
+	TEXT_SCORE DB 'FLOWERS '       ;label of the score (row 0, column 1)
+	TEXT_SCORE_DIGITS DB '00000','$' ;the five digits of the score, with zeros on the left
+
 	GRASS_Y DW 0C4h               ;Y position (line) of the pink grass strip (196)
 	GRASS_WIDTH DW 140h            ;the grass covers the whole width of the window (320)
 	GRASS_HEIGHT DW 04h            ;the grass is 4 lines high
@@ -118,6 +127,8 @@ CODE SEGMENT PARA 'CODE'
 			CALL DRAW_ENEMIES      ;draw only the BURRS that are still alive
 			CALL DRAW_SHIP         ;draw the ship with the updated position
 			CALL DRAW_BULLET       ;draw the drop (if there is one)
+
+			CALL DRAW_UI           ;print the score (only when it changed)
 
 			JMP CHECK_TIME         ;after everything checks time again
 
@@ -430,6 +441,7 @@ CODE SEGMENT PARA 'CODE'
 				;if it reaches this point, the drop is touching this BURR
 				MOV ENEMY_ALIVE[SI],00h ;the BURR is destroyed, DRAW_ENEMIES will skip it
 				MOV BULLET_ACTIVE,00h  ;the drop disappears, so one drop breaks only one BURR
+				CALL ADD_SCORE         ;10 points for this BURR
 
 				DEC ENEMIES_LEFT       ;one BURR less in this wave
 				CMP ENEMIES_LEFT,00h   ;was it the last one?
@@ -462,6 +474,70 @@ CODE SEGMENT PARA 'CODE'
 			RET
 
 	CHECK_BULLET_ENEMY_COLLISION ENDP
+
+	;adds the points of one BURR, like INC PLAYER_ONE_POINTS (ep15), and updates the text (ep17)
+	ADD_SCORE PROC NEAR
+
+		MOV AX,POINTS_PER_BURR
+		ADD SCORE,AX               ;SCORE = SCORE + 10
+		JNC SCORE_UPDATED          ;no carry -> the result fits in 16 bits
+
+		;the carry flag is 1 when the sum passed 65535 and went back to a small number
+		MOV SCORE,0FFFFh           ;so the score stays at its maximum (65535)
+
+		SCORE_UPDATED:
+			CALL UPDATE_SCORE_TEXT ;write the new digits into TEXT_SCORE_DIGITS
+			MOV SCORE_CHANGED,01h  ;DRAW_UI will print the text on this frame
+
+		RET
+	ADD_SCORE ENDP
+
+	;converts SCORE into five ASCII characters in TEXT_SCORE_DIGITS
+	;ep17 only adds 30h because its points have one digit; here we get each digit with DIV first:
+	;dividing by 10 leaves the last digit in the remainder, and the quotient keeps the other digits
+	;example: 1230 / 10 = 123 remainder 0, 123 / 10 = 12 remainder 3, 12 / 10 = 1 remainder 2 ...
+	;the digits come out from right to left, so we fill the text from the last position to the first
+	UPDATE_SCORE_TEXT PROC NEAR
+
+		MOV AX,SCORE               ;AX = the number to convert
+		MOV BX,0Ah                 ;BX = 10, the divisor
+		MOV SI,04h                 ;start with the last character of the text (position 4)
+
+		CONVERT_SCORE_DIGIT:
+			MOV DX,00h             ;DIV BX divides DX:AX by BX, so the high part DX must be 0
+			DIV BX                 ;AX = quotient (the digits that are left), DX = remainder (this digit, 0 to 9)
+			ADD DL,30h             ;number to ASCII: 0 + 30h = '0', 3 + 30h = '3'
+			MOV TEXT_SCORE_DIGITS[SI],DL ;put the character in its place
+
+			DEC SI                 ;go one character to the left
+			CMP SI,00h             ;SI >= 0 (Y -> convert the next digit, N -> the five digits are done)
+			JGE CONVERT_SCORE_DIGIT
+
+		RET
+	UPDATE_SCORE_TEXT ENDP
+
+	;prints the score at row 0, column 1 with the cursor and string services of ep16
+	;printing only when the score changed avoids rewriting the text on every frame
+	DRAW_UI PROC NEAR
+
+		CMP SCORE_CHANGED,00h      ;did the score change since the last time it was printed?
+		JE EXIT_DRAW_UI            ;no -> the text on the screen is still correct
+
+		MOV AH,02h                 ;set cursor position
+		MOV BH,00h                 ;set page number
+		MOV DH,00h                 ;set row (0, the lines 0-7 kept free for the score)
+		MOV DL,01h                 ;set column
+		INT 10h
+
+		MOV AH,09h                 ;write string to standard output
+		LEA DX,TEXT_SCORE          ;give DX a pointer to the string TEXT_SCORE
+		INT 21h                    ;print the string until the '$'
+
+		MOV SCORE_CHANGED,00h      ;the text on the screen is up to date
+
+		EXIT_DRAW_UI:
+			RET
+	DRAW_UI ENDP
 
 	;brings back the 10 BURRS at the start position, like RESET_BALL_POSITION (ep10) does with the ball
 	;each wave moves 1 pixel per frame faster than the one before, up to FORMATION_MAX_SPEED
