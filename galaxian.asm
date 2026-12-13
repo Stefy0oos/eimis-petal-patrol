@@ -27,6 +27,23 @@ DATA SEGMENT PARA 'DATA'
 	BULLET_ACTIVE DB 0             ;1 = the drop is in the air, 0 = there is no drop
 	BULLET_TOP_LIMIT DW 08h        ;the drop disappears above this line (lines 0-7 are for the score)
 
+	SPIKE_X DW 0                   ;X position (column) of the BURRS' spike
+	SPIKE_Y DW 0                   ;Y position (line) of the BURRS' spike
+	SPIKE_SIZE DW 06h              ;the spike is a square of 6x6 pixels
+	SPIKE_VELOCITY_Y DW 04h        ;Y (vertical) velocity of the spike, positive because it goes down
+	SPIKE_ACTIVE DB 0              ;1 = the spike is falling, 0 = there is no spike
+	SPIKE_BOTTOM_LIMIT DW 0BEh     ;the spike disappears below this line (190 = GRASS_Y - SPIKE_SIZE)
+	SPIKE_TIMER DW 0               ;frames waited since the last spike
+	SPIKE_DELAY DW 20h             ;the BURRS can fire once every 32 frames
+
+	;used by ENEMIES_ATTACK to choose the BURR that fires
+	SHIP_CENTER_X DW 0             ;column of the center of Eimi
+	BEST_DISTANCE DW 0             ;smallest distance in X found so far
+	SHOOTER_X DW 0                 ;X position of the BURR closest to Eimi
+	SHOOTER_Y DW 0                 ;Y position of the BURR closest to Eimi
+
+	GAME_ACTIVE DB 1               ;is the game active? (1 -> Yes, 0 -> No (game over))
+
 	;the BURRS move together: only the formation has a position, each enemy is placed from it
 	FORMATION_X DW 34h             ;X position (column) of the top left corner of the formation (52)
 	FORMATION_Y DW 18h             ;Y position (line) of the top left corner of the formation (24)
@@ -112,13 +129,23 @@ CODE SEGMENT PARA 'CODE'
 			;here only the figures that move are painted black at their current position
 			;everything is erased before anything is drawn, so no figure erases a part of another
 			CALL ERASE_BULLET      ;paint the drop black (if there is one)
+			CALL ERASE_SPIKE       ;paint the spike black (if there is one)
 			CALL ERASE_SHIP        ;paint the ship black
 			CALL ERASE_ENEMIES     ;paint each live BURR black
 
 			;the drop moves before the keys are read, so a new drop starts moving on the next frame
+			;the same with the spike: it moves before ENEMIES_ATTACK can fire a new one
 			CALL MOVE_BULLET       ;move the drop up (if there is one)
+			CALL MOVE_SPIKE        ;move the spike down (if there is one)
 			CALL MOVE_SHIP         ;move the ship, fire or exit (check for pressing of keys)
 			CALL MOVE_ENEMIES      ;move the formation and bounce it on the borders
+
+			;the loss is checked before the drop, so it wins if both happen in the same frame
+			CALL CHECK_SPIKE_SHIP_COLLISION ;the game ends if the spike touches Eimi
+			CALL ENEMIES_ATTACK    ;the game ends if a BURR reached Eimi, the closest BURR fires
+
+			CMP GAME_ACTIVE,00h    ;did Eimi lose in this frame?
+			JE SHOW_GAME_OVER
 
 			;the collision is checked after everything moved and before anything is drawn
 			;a BURR that is hit was already painted black above, and now it is not drawn again
@@ -127,10 +154,15 @@ CODE SEGMENT PARA 'CODE'
 			CALL DRAW_ENEMIES      ;draw only the BURRS that are still alive
 			CALL DRAW_SHIP         ;draw the ship with the updated position
 			CALL DRAW_BULLET       ;draw the drop (if there is one)
+			CALL DRAW_SPIKE        ;draw the spike (if there is one)
 
 			CALL DRAW_UI           ;print the score (only when it changed)
 
 			JMP CHECK_TIME         ;after everything checks time again
+
+			;for now losing goes back to DOS, the game over screen comes in the next stage
+			SHOW_GAME_OVER:
+				CALL CONCLUDE_EXIT_GAME
 
 		RET
 	MAIN ENDP
@@ -360,6 +392,129 @@ CODE SEGMENT PARA 'CODE'
 
 	ERASE_BULLET ENDP
 
+	;puts a new spike just below the BURR chosen by ENEMIES_ATTACK (SHOOTER_X, SHOOTER_Y)
+	FIRE_SPIKE PROC NEAR
+
+		MOV AX,SHOOTER_X
+		ADD AX,09h                 ;centered under the BURR: (24 - 6) / 2 = 9
+		MOV SPIKE_X,AX
+
+		MOV AX,SHOOTER_Y
+		ADD AX,ENEMY_HEIGHT        ;the top of the spike touches the bottom of the BURR (SHOOTER_Y + 14)
+		MOV SPIKE_Y,AX
+
+		MOV SPIKE_ACTIVE,01h       ;the spike is now falling
+		MOV SPIKE_TIMER,00h        ;the BURRS have to wait 32 frames again
+
+		RET
+	FIRE_SPIKE ENDP
+
+	;moves the spike down like MOVE_BULLET moves the drop up, and turns it off above the grass
+	MOVE_SPIKE PROC NEAR
+
+		CMP SPIKE_ACTIVE,00h       ;is there a spike falling?
+		JE EXIT_SPIKE_MOVEMENT     ;no -> there is nothing to move
+
+		MOV AX,SPIKE_VELOCITY_Y
+		ADD SPIKE_Y,AX             ;move the spike vertically (the velocity is positive, so it goes down)
+
+		;the spike disappears before it touches the grass, so erasing it never paints the grass black
+		MOV AX,SPIKE_BOTTOM_LIMIT
+		CMP SPIKE_Y,AX             ;SPIKE_Y > SPIKE_BOTTOM_LIMIT (Y -> the spike left the playing area)
+		JG DEACTIVATE_SPIKE
+
+		RET
+
+		DEACTIVATE_SPIKE:
+			MOV SPIKE_ACTIVE,00h
+			RET
+
+		EXIT_SPIKE_MOVEMENT:
+			RET
+
+	MOVE_SPIKE ENDP
+
+	;draws the spike as a white square, only if it is active
+	DRAW_SPIKE PROC NEAR
+
+		CMP SPIKE_ACTIVE,00h       ;if there is no spike, there is nothing to draw
+		JE DRAW_SPIKE_END
+
+		MOV AX,SPIKE_X
+		MOV RECT_X,AX
+		MOV AX,SPIKE_Y
+		MOV RECT_Y,AX
+		MOV AX,SPIKE_SIZE
+		MOV RECT_WIDTH,AX
+		MOV RECT_HEIGHT,AX         ;a square: the height is the same as the width
+		MOV RECT_COLOR,03h         ;color 3 of palette 1 = white
+		CALL DRAW_RECT
+
+		DRAW_SPIKE_END:
+			RET
+
+	DRAW_SPIKE ENDP
+
+	;paints the spike black at its current position (only if it is active), before it moves
+	ERASE_SPIKE PROC NEAR
+
+		CMP SPIKE_ACTIVE,00h       ;if there is no spike, there is nothing to erase
+		JE ERASE_SPIKE_END
+
+		MOV AX,SPIKE_X
+		MOV RECT_X,AX
+		MOV AX,SPIKE_Y
+		MOV RECT_Y,AX
+		MOV AX,SPIKE_SIZE
+		MOV RECT_WIDTH,AX
+		MOV RECT_HEIGHT,AX
+		MOV RECT_COLOR,00h         ;color 0 = background color
+		CALL DRAW_RECT
+
+		ERASE_SPIKE_END:
+			RET
+
+	ERASE_SPIKE ENDP
+
+	;checks the spike against Eimi with the rectangle test of ep14, and stops the game if they touch
+	CHECK_SPIKE_SHIP_COLLISION PROC NEAR
+
+		CMP SPIKE_ACTIVE,00h       ;is there a spike falling?
+		JE EXIT_SPIKE_COLLISION    ;no -> Eimi can not be hit
+
+		; maxx1 > minx2 && minx1 < maxx2 && maxy1 > miny2 && miny1 < maxy2
+		; SPIKE_X + SPIKE_SIZE > SHIP_X && SPIKE_X < SHIP_X + SHIP_WIDTH
+		; && SPIKE_Y + SPIKE_SIZE > SHIP_Y && SPIKE_Y < SHIP_Y + SHIP_HEIGHT
+		;as soon as one of the four fails, there is no collision
+
+		MOV AX,SPIKE_X
+		ADD AX,SPIKE_SIZE
+		CMP AX,SHIP_X
+		JNG EXIT_SPIKE_COLLISION   ;the spike is all to the left of Eimi
+
+		MOV AX,SHIP_X
+		ADD AX,SHIP_WIDTH
+		CMP SPIKE_X,AX
+		JNL EXIT_SPIKE_COLLISION   ;the spike is all to the right of Eimi
+
+		MOV AX,SPIKE_Y
+		ADD AX,SPIKE_SIZE
+		CMP AX,SHIP_Y
+		JNG EXIT_SPIKE_COLLISION   ;the spike is all above Eimi
+
+		MOV AX,SHIP_Y
+		ADD AX,SHIP_HEIGHT
+		CMP SPIKE_Y,AX
+		JNL EXIT_SPIKE_COLLISION   ;the spike is all below Eimi
+
+		;if it reaches this point, the spike is touching Eimi
+		MOV GAME_ACTIVE,00h        ;stops the game (ep18)
+
+		EXIT_SPIKE_COLLISION:
+			RET
+
+	CHECK_SPIKE_SHIP_COLLISION ENDP
+
 	;moves the formation like MOVE_BALL (ep09) moves the ball in X, bouncing on the side borders
 	MOVE_ENEMIES PROC NEAR
 
@@ -475,6 +630,100 @@ CODE SEGMENT PARA 'CODE'
 
 	CHECK_BULLET_ENEMY_COLLISION ENDP
 
+	;walks through the live BURRS like DRAW_ENEMIES and does two things with each one:
+	;1. if its bottom reached the top line of Eimi, the game ends
+	;2. it measures how far its center is from the center of Eimi in X and keeps the closest one
+	;the idea comes from the AI of ep22: there the paddle compares its Y with the Y of the ball,
+	;here each BURR compares its X with the X of Eimi, and the closest one fires the spike
+	ENEMIES_ATTACK PROC NEAR
+
+		;count one more frame of waiting, but stop at SPIKE_DELAY (the shot stays ready)
+		MOV AX,SPIKE_TIMER
+		CMP AX,SPIKE_DELAY         ;SPIKE_TIMER >= SPIKE_DELAY (Y -> the BURRS are ready to fire)
+		JGE START_ENEMIES_ATTACK
+		INC SPIKE_TIMER
+
+		START_ENEMIES_ATTACK:
+		MOV AX,SHIP_WIDTH
+		SHR AX,1                   ;half of the width of Eimi (28 / 2 = 14)
+		ADD AX,SHIP_X
+		MOV SHIP_CENTER_X,AX       ;SHIP_CENTER_X = SHIP_X + 14
+
+		;no distance on the screen can be bigger than its width, so the first live BURR always replaces it
+		MOV AX,WINDOW_WIDTH
+		MOV BEST_DISTANCE,AX
+
+		MOV SI,00h                 ;start with the first byte of the table (enemy 0)
+		MOV AX,FORMATION_Y
+		MOV ENEMY_Y,AX             ;the first row starts at the top of the formation
+		MOV ENEMY_ROW,00h
+
+		ATTACK_ENEMIES_ROW:
+			MOV AX,FORMATION_X
+			MOV ENEMY_X,AX         ;each row starts at the left side of the formation
+			MOV ENEMY_COLUMN,00h
+
+			ATTACK_ENEMIES_COLUMN:
+				CMP ENEMY_ALIVE[SI],00h ;a destroyed BURR can not fire nor reach Eimi
+				JE NEXT_ATTACK_ENEMY
+
+				MOV AX,ENEMY_Y
+				ADD AX,ENEMY_HEIGHT
+				CMP AX,SHIP_Y      ;ENEMY_Y + ENEMY_HEIGHT >= SHIP_Y (Y -> this BURR reached the line of Eimi)
+				JL MEASURE_ENEMY_DISTANCE
+				MOV GAME_ACTIVE,00h ;stops the game (ep18)
+
+				MEASURE_ENEMY_DISTANCE:
+				MOV AX,ENEMY_WIDTH
+				SHR AX,1           ;half of the width of a BURR (24 / 2 = 12)
+				ADD AX,ENEMY_X     ;AX = center of this BURR in X
+				SUB AX,SHIP_CENTER_X ;AX = center of the BURR - center of Eimi (negative if the BURR is to the left)
+				JNL COMPARE_ENEMY_DISTANCE ;zero or positive -> it is already the distance
+				NEG AX             ;negative -> change the sign to get the distance
+
+				;JL and not JLE: with a tie the BURR found first stays as the shooter
+				COMPARE_ENEMY_DISTANCE:
+				CMP AX,BEST_DISTANCE ;AX < BEST_DISTANCE (Y -> this BURR is the closest one so far)
+				JNL NEXT_ATTACK_ENEMY
+				MOV BEST_DISTANCE,AX
+				MOV AX,ENEMY_X
+				MOV SHOOTER_X,AX   ;remember where the closest BURR is
+				MOV AX,ENEMY_Y
+				MOV SHOOTER_Y,AX
+
+				NEXT_ATTACK_ENEMY:
+				INC SI             ;go to the next byte of the table
+				MOV AX,ENEMY_COLUMN_GAP
+				ADD ENEMY_X,AX     ;the next BURR is 48 pixels to the right
+
+				INC ENEMY_COLUMN
+				MOV AX,ENEMY_COLUMN ;ENEMY_COLUMN < ENEMY_COLUMNS (Y -> next BURR of this row, N -> next row)
+				CMP AX,ENEMY_COLUMNS
+				JL ATTACK_ENEMIES_COLUMN
+
+			MOV AX,ENEMY_ROW_GAP
+			ADD ENEMY_Y,AX         ;the next row is 32 lines lower
+
+			INC ENEMY_ROW
+			MOV AX,ENEMY_ROW       ;ENEMY_ROW < ENEMY_ROWS (Y -> check the next row, N -> all BURRS checked)
+			CMP AX,ENEMY_ROWS
+			JL ATTACK_ENEMIES_ROW
+
+		;only one spike at a time, and only after the wait of 32 frames
+		CMP SPIKE_ACTIVE,00h       ;is a spike still falling?
+		JNE EXIT_ENEMIES_ATTACK    ;yes -> the next spike waits until it disappears
+
+		MOV AX,SPIKE_TIMER
+		CMP AX,SPIKE_DELAY         ;SPIKE_TIMER < SPIKE_DELAY (Y -> keep waiting)
+		JL EXIT_ENEMIES_ATTACK
+
+		CALL FIRE_SPIKE            ;the closest BURR fires
+
+		EXIT_ENEMIES_ATTACK:
+			RET
+
+	ENEMIES_ATTACK ENDP
+
 	;adds the points of one BURR, like INC PLAYER_ONE_POINTS (ep15), and updates the text (ep17)
 	ADD_SCORE PROC NEAR
 
@@ -553,6 +802,10 @@ CODE SEGMENT PARA 'CODE'
 
 		MOV AX,ENEMY_COUNT
 		MOV ENEMIES_LEFT,AX        ;the new wave has 10 BURRS again
+
+		;the spike of the old wave is removed and the new wave waits 32 frames before firing
+		MOV SPIKE_ACTIVE,00h
+		MOV SPIKE_TIMER,00h
 
 		MOV AX,FORMATION_START_X
 		MOV FORMATION_X,AX
