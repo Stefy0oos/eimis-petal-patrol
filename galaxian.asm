@@ -8,8 +8,18 @@ DATA SEGMENT PARA 'DATA'
 	BRIGHT_PALETTE DB 10h          ;bit 4 of BL turns on the bright version of the palette
 	PALETTE_NUMBER DB 01h          ;CGA palette 1: cyan, magenta, white
 
+	TIME_AUX DB 0                  ;variable used when checking if the time has changed
+
 	SHIP_X DW 92h                  ;X position (column) of Eimi's ship (146)
 	SHIP_Y DW 0B0h                 ;Y position (line) of Eimi's ship (176)
+
+	BULLET_X DW 0                  ;X position (column) of Eimi's water drop
+	BULLET_Y DW 0                  ;Y position (line) of Eimi's water drop
+	BULLET_WIDTH DW 04h            ;the drop is 4 pixels wide
+	BULLET_HEIGHT DW 0Eh           ;the drop is 14 pixels high
+	BULLET_VELOCITY_Y DW -7        ;Y (vertical) velocity of the drop, negative because it goes up
+	BULLET_ACTIVE DB 0             ;1 = the drop is in the air, 0 = there is no drop
+	BULLET_TOP_LIMIT DW 08h        ;the drop disappears above this line (lines 0-7 are for the score)
 
 	GRASS_Y DW 0C4h                ;Y position (line) of the pink grass strip (196)
 	GRASS_WIDTH DW 140h            ;the grass covers the whole width of the window (320)
@@ -37,8 +47,27 @@ CODE SEGMENT PARA 'CODE'
 	POP AX                          ;release the top item from the stack to the AX register
 
 		CALL CLEAR_SCREEN
-		CALL DRAW_GRASS
-		CALL DRAW_SHIP
+
+		CHECK_TIME:
+
+			MOV AH,2Ch             ;get the system time
+			INT 21h                ;CH = hour CL = minute DH = second DL = 1/100 seconds
+
+			CMP DL,TIME_AUX        ;is the current time equal to the previous one (TIME_AUX)?
+			JE CHECK_TIME          ;if it is the same, check again
+			;if it's different, then move and draw a new frame
+
+			MOV TIME_AUX,DL        ;update time
+
+			CALL CLEAR_SCREEN      ;erase the previous frame by setting the video mode again
+
+			CALL MOVE_BULLET
+
+			CALL DRAW_GRASS
+			CALL DRAW_SHIP
+			CALL DRAW_BULLET
+
+			JMP CHECK_TIME         ;after everything checks time again
 
 		RET
 	MAIN ENDP
@@ -92,6 +121,72 @@ CODE SEGMENT PARA 'CODE'
 
 		RET
 	DRAW_RECT ENDP
+
+	;puts a new drop just above the nozzle of the ship and marks it as active
+	FIRE_BULLET PROC NEAR
+
+		MOV AX,SHIP_X
+		ADD AX,0Ch                 ;the nozzle starts 12 columns to the right of SHIP_X
+		MOV BULLET_X,AX
+
+		MOV AX,SHIP_Y
+		SUB AX,BULLET_HEIGHT       ;the bottom of the drop touches the top of the nozzle
+		MOV BULLET_Y,AX
+
+		MOV BULLET_ACTIVE,01h      ;the drop is now in the air
+
+		RET
+	FIRE_BULLET ENDP
+
+	;moves the drop up like MOVE_BALL (ep08) moves the ball, and turns it off when it leaves the top
+	;for now, when there is no drop the ship fires a new one by itself (the space key comes in stage 3)
+	MOVE_BULLET PROC NEAR
+
+		CMP BULLET_ACTIVE,00h      ;is there a drop in the air?
+		JE AUTO_FIRE               ;no -> fire a new one
+
+		MOV AX,BULLET_VELOCITY_Y
+		ADD BULLET_Y,AX            ;move the drop vertically (the velocity is negative, so it goes up)
+
+		MOV AX,BULLET_TOP_LIMIT
+		CMP BULLET_Y,AX            ;BULLET_Y < BULLET_TOP_LIMIT (Y -> the drop left the playing area)
+		JL DEACTIVATE_BULLET
+
+		RET
+
+		;same idea as RESET_BALL_POSITION (ep10): the drop is not drawn again until it is fired
+		DEACTIVATE_BULLET:
+			MOV BULLET_ACTIVE,00h
+			RET
+
+		;the new drop starts moving on the next frame
+		AUTO_FIRE:
+			CALL FIRE_BULLET
+			RET
+
+	MOVE_BULLET ENDP
+
+	;draws the drop as a white rectangle, only if it is active
+	DRAW_BULLET PROC NEAR
+
+		CMP BULLET_ACTIVE,00h      ;if there is no drop, there is nothing to draw
+		JE DRAW_BULLET_END
+
+		MOV AX,BULLET_X
+		MOV RECT_X,AX
+		MOV AX,BULLET_Y
+		MOV RECT_Y,AX
+		MOV AX,BULLET_WIDTH
+		MOV RECT_WIDTH,AX
+		MOV AX,BULLET_HEIGHT
+		MOV RECT_HEIGHT,AX
+		MOV RECT_COLOR,03h         ;color 3 of palette 1 = white
+		CALL DRAW_RECT
+
+		DRAW_BULLET_END:
+			RET
+
+	DRAW_BULLET ENDP
 
 	;draws the pink grass strip at the bottom of the screen, before the other figures
 	DRAW_GRASS PROC NEAR
