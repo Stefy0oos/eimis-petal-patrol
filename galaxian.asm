@@ -15,6 +15,7 @@ DATA SEGMENT PARA 'DATA'
 
 	SHIP_START_X DW 92h            ;each new game starts with the ship at column 146 (like BALL_ORIGINAL_X)
 	SHIP_X DW 92h                  ;X position (column) of Eimi's ship (146)
+	SHIP_START_Y DW 0B1h           ;the menus draw Eimi higher, so each new game puts her back on line 177
 	SHIP_Y DW 0B1h                 ;Y position (line) of Eimi's ship (177), so she ends just above the grass (177 + 19 = 196)
 	SHIP_WIDTH DW 1Ch              ;the ship is 28 pixels wide
 	SHIP_HEIGHT DW 13h             ;the ship is 19 pixels high
@@ -27,6 +28,11 @@ DATA SEGMENT PARA 'DATA'
 	BULLET_VELOCITY_Y DW -7        ;Y (vertical) velocity of the drop, negative because it goes up
 	BULLET_ACTIVE DB 0             ;1 = the drop is in the air, 0 = there is no drop
 	BULLET_TOP_LIMIT DW 08h        ;the drop disappears above this line (lines 0-7 are for the score)
+
+	;unique mechanic: the watering ship fills up while Eimi plays, a full shot is worth double
+	CHARGE_FRAMES DB 0             ;frames of charge, it goes up by 1 each frame and stops at CHARGE_FULL
+	CHARGE_FULL EQU 18h            ;24 frames: from here the antennas are cyan and the shot is charged
+	SHOT_CHARGED DB 0              ;1 = the drop in the air left with the full charge, 0 = normal drop
 
 	SPIKE_X DW 0                   ;X position (column) of the BURRS' spike
 	SPIKE_Y DW 0                   ;Y position (line) of the BURRS' spike
@@ -78,8 +84,24 @@ DATA SEGMENT PARA 'DATA'
 	ENEMY_ROW DW 0                 ;row of the BURR being drawn (0 to 1)
 	ENEMIES_ERASE_MODE DB 0        ;1 = DRAW_ENEMIES paints each live BURR black instead of drawing it
 
+	;each broken BURR leaves a flower that falls from its place and is planted on the grass
+	;like ENEMY_ALIVE, one entry per flower, but each entry has two DW (X and Y), so 2 bytes per entry
+	MAX_FLOWERS DW 14h             ;the table has room for 20 flowers
+	FLOWER_COUNT DW 0              ;how many entries are used (falling and planted flowers)
+	FLOWER_X DW 20 DUP (0)         ;X position (column) of each flower
+	FLOWER_Y DW 20 DUP (0)         ;Y position (line) of each flower
+	FLOWER_SIZE DW 0Ah             ;a flower is a square of 10x10 pixels
+	FLOWER_VELOCITY_Y DW 04h       ;a falling flower goes down 4 lines per frame
+	FLOWER_PLANTED_Y DW 0BBh       ;Y = 187 means planted: the bottom petal touches the first line of the grass
+	FLOWERS_ERASE_MODE DB 0        ;1 = DRAW_FLOWERS paints each falling flower black instead of drawing it
+
+	;used by DRAW_FLOWER, the position of the flower being drawn
+	FLOWER_DRAW_X DW 0
+	FLOWER_DRAW_Y DW 0
+
 	SCORE DW 0                     ;points of the game (a DW, so it can go up to 65535)
 	POINTS_PER_BURR DW 0Ah         ;a BURR broken with a normal drop is worth 10 points
+	POINTS_CHARGED_BURR DW 14h     ;a BURR broken with a charged drop is worth 20 points
 	SCORE_CHANGED DB 01h           ;1 = the score text must be printed again (1 at the start, so it is printed once)
 
 	;the two texts are next to each other in memory and only the second one ends with '$'
@@ -107,14 +129,30 @@ DATA SEGMENT PARA 'DATA'
 	SOUND_TIMER DB 0               ;frames left until the speaker is turned off (0 = silence)
 
 	;texts of the title screen and the game over screen (each one is printed at its own row and column)
-	TEXT_MAIN_MENU_TITLE DB "EIMI'S PETAL PATROL",'$'           ;row 5, column 10
-	TEXT_MAIN_MENU_CONTROLS DB 'A/D MOVE  SPACE FIRE','$'       ;row 10, column 10
-	TEXT_MAIN_MENU_CHARGE DB 'WAIT FOR CYAN TO DOUBLE POINTS','$' ;row 12, column 5
-	TEXT_MAIN_MENU_START DB 'PRESS SPACE TO START','$'          ;row 16, column 10
-	TEXT_MAIN_MENU_EXIT DB 'ESC EXIT','$'                       ;row 18, column 16
-	TEXT_GAME_OVER_TITLE DB 'GAME OVER, EIMI','$'               ;row 7, column 12
-	TEXT_GAME_OVER_SCORE DB 'FINAL SCORE ','$'                  ;row 11, column 11 (the digits go at column 23)
-	TEXT_GAME_OVER_OPTIONS DB 'R RESTART  E MENU  ESC EXIT','$' ;row 16, column 6
+	TEXT_MAIN_MENU_TITLE DB "EIMI'S PETAL PATROL",'$'           ;row 2, column 10
+	TEXT_MAIN_MENU_STORY DB 'HELP EIMI SAVE THE MEADOW','$'     ;row 5, column 7
+	TEXT_MAIN_MENU_START DB 'PRESS SPACE','$'                   ;row 15, column 14 (it blinks)
+	TEXT_MAIN_MENU_CONTROLS DB 'A/D MOVE  SPACE FIRE  ESC EXIT','$' ;row 18, column 5
+	TEXT_GAME_OVER_TITLE DB 'GAME OVER, EIMI','$'               ;row 4, column 12
+	TEXT_GAME_OVER_SCORE DB 'FINAL SCORE ','$'                  ;row 7, column 11 (the digits go at column 23)
+	TEXT_GAME_OVER_OPTIONS DB 'R RETRY  E MENU  ESC EXIT','$'   ;row 13, column 7
+
+	;the title scene: 6 flowers on the grass, 3 BURRS (the middle one higher) and Eimi floating
+	TITLE_FLOWERS_X DW 24h,3Ah,5Eh,0D8h,0FCh,112h ;columns 36, 58, 94, 216, 252 and 274 (all on line 187)
+	TITLE_FLOWER_COUNT DW 06h
+	TITLE_BURRS_X DW 48h,94h,0E0h  ;columns 72, 148 and 224
+	TITLE_BURRS_Y DW 4Dh,42h,4Dh   ;lines 77, 66 and 77
+	TITLE_BURR_COUNT DW 03h
+	TITLE_SHIP_Y DW 0A5h           ;Eimi floats from line 165 down to line 172
+	TITLE_COUNTER DW 0             ;frames of the title, it goes from 0 to 31 and back to 0
+	TITLE_LOOP_FRAMES DW 20h       ;32 frames: one float down and up and one blink of PRESS SPACE
+	START_TEXT_FRAMES DW 18h       ;PRESS SPACE is seen during the first 24 frames of the counter
+
+	;the game over scene: Eimi rests near the grass and her flowers are put in a row
+	GAME_OVER_SHIP_Y DW 0A2h       ;Eimi is drawn at line 162
+	SAVED_FLOWERS_START_X DW 14h   ;the row of flowers starts at column 20
+	SAVED_FLOWERS_GAP DW 0Eh       ;14 pixels between the left sides of two flowers of the row
+	SHIP_EYES_CLOSED DB 0          ;1 = DRAW_SHIP draws Eimi with her eyes closed
 
 	;parameters for PRINT_TEXT, filled before each call
 	TEXT_ROW DB 0                  ;row of the text (0 to 24)
@@ -152,10 +190,13 @@ CODE SEGMENT PARA 'CODE'
 		CHECK_TIME:                ;time checking loop
 
 			;like ep20: the scene decides what this turn of the loop does
+			;SHOW_MAIN_MENU is too far for JE (A2053), so we invert the condition and use JMP
 			CMP CURRENT_SCENE,00h  ;are we on the title screen?
-			JE SHOW_MAIN_MENU
+			JNE RUN_GAME_FRAME     ;no -> run a frame of the game
+			JMP SHOW_MAIN_MENU     ;yes -> show the title
 
-			MOV AH,2Ch             ;get the system time
+			RUN_GAME_FRAME:
+			MOV AH,2Ch            ;get the system time
 			INT 21h                ;CH = hour CL = minute DH = second DL = 1/100 seconds
 
 			CMP DL,TIME_AUX        ;is the current time equal to the previous one (TIME_AUX)?
@@ -170,6 +211,7 @@ CODE SEGMENT PARA 'CODE'
 			;frame, which turns the whole screen black for a moment and makes it flicker
 			;here only the figures that move are painted black at their current position
 			;everything is erased before anything is drawn, so no figure erases a part of another
+			CALL ERASE_FLOWERS     ;paint the falling flowers black
 			CALL ERASE_BULLET      ;paint the drop black (if there is one)
 			CALL ERASE_SPIKE       ;paint the spike black (if there is one)
 			CALL ERASE_SHIP        ;paint the ship black
@@ -179,7 +221,9 @@ CODE SEGMENT PARA 'CODE'
 			;the same with the spike: it moves before ENEMIES_ATTACK can fire a new one
 			CALL MOVE_BULLET       ;move the drop up (if there is one)
 			CALL MOVE_SPIKE        ;move the spike down (if there is one)
-			CALL MOVE_SHIP         ;move the ship, fire or exit (check for pressing of keys)
+			CALL MOVE_FLOWERS      ;the falling flowers go down until they are planted
+			CALL UPDATE_CHARGE     ;one more frame of charge (before MOVE_SHIP, which may fire)
+			CALL MOVE_SHIP        ;move the ship, fire or exit (check for pressing of keys)
 			CALL MOVE_ENEMIES      ;move the formation and bounce it on the borders
 
 			;the loss is checked before the drop, so it wins if both happen in the same frame
@@ -193,8 +237,11 @@ CODE SEGMENT PARA 'CODE'
 			;a BURR that is hit was already painted black above, and now it is not drawn again
 			CALL CHECK_BULLET_ENEMY_COLLISION ;destroy the BURR touched by the drop
 
+			;the flowers go first, so Eimi, the BURRS and the shots are drawn on top of them
+			;the planted flowers are drawn on every frame because erasing Eimi can paint over them
+			CALL DRAW_FLOWERS      ;draw every flower of the table
 			CALL DRAW_ENEMIES      ;draw only the BURRS that are still alive
-			CALL DRAW_SHIP         ;draw the ship with the updated position
+			CALL DRAW_SHIP        ;draw the ship with the updated position
 			CALL DRAW_BULLET       ;draw the drop (if there is one)
 			CALL DRAW_SPIKE        ;draw the spike (if there is one)
 
@@ -215,6 +262,7 @@ CODE SEGMENT PARA 'CODE'
 			;the loss sound plays complete with the game stopped, then the game over screen appears
 			;the menus wait for a valid key inside, so when they return the scene is already decided
 			SHOW_GAME_OVER:
+				MOV CHARGE_FRAMES,00h ;Eimi lost, her nozzle empties, so the menus draw white antennas
 				MOV SOUND_DIVISOR,LOSS_DIVISOR
 				MOV SOUND_TIMER,LOSS_FRAMES
 				CALL PLAY_NOTE
@@ -297,6 +345,15 @@ CODE SEGMENT PARA 'CODE'
 
 		MOV BULLET_ACTIVE,01h      ;the drop is now in the air
 
+		;the drop remembers if it left with the full charge, because the points are decided when it hits
+		MOV SHOT_CHARGED,00h       ;normal drop, unless the charge is full
+		CMP CHARGE_FRAMES,CHARGE_FULL ;CHARGE_FRAMES < CHARGE_FULL (Y -> it stays a normal drop)
+		JL EMPTY_CHARGE
+		MOV SHOT_CHARGED,01h       ;charged drop
+
+		EMPTY_CHARGE:
+		MOV CHARGE_FRAMES,00h      ;the nozzle is empty again, so the antennas go back to white
+
 		;a short beep that plays while the game goes on
 		MOV SOUND_DIVISOR,DROP_DIVISOR
 		MOV SOUND_TIMER,DROP_FRAMES
@@ -323,12 +380,25 @@ CODE SEGMENT PARA 'CODE'
 		;same idea as RESET_BALL_POSITION (ep10): the drop is not drawn again until it is fired
 		DEACTIVATE_BULLET:
 			MOV BULLET_ACTIVE,00h
+			MOV SHOT_CHARGED,00h   ;there is no drop, so there is no charged drop either
 			RET
 
 		EXIT_BULLET_MOVEMENT:
 			RET
 
 	MOVE_BULLET ENDP
+
+	;not in the tutorial: the unique mechanic, the nozzle fills by one frame of charge on each frame
+	;it keeps filling while Eimi moves or a drop is in the air, and it stops at CHARGE_FULL
+	UPDATE_CHARGE PROC NEAR
+
+		CMP CHARGE_FRAMES,CHARGE_FULL ;CHARGE_FRAMES >= CHARGE_FULL (Y -> the nozzle is already full)
+		JGE EXIT_UPDATE_CHARGE
+		INC CHARGE_FRAMES          ;one more frame of charge
+
+		EXIT_UPDATE_CHARGE:
+			RET
+	UPDATE_CHARGE ENDP
 
 	;reads the keyboard like MOVE_PADDLES (ep12): A/D move the ship, space fires, ESC exits
 	MOVE_SHIP PROC NEAR
@@ -668,7 +738,9 @@ CODE SEGMENT PARA 'CODE'
 				;if it reaches this point, the drop is touching this BURR
 				MOV ENEMY_ALIVE[SI],00h ;the BURR is destroyed, DRAW_ENEMIES will skip it
 				MOV BULLET_ACTIVE,00h  ;the drop disappears, so one drop breaks only one BURR
-				CALL ADD_SCORE         ;10 points for this BURR
+				CALL ADD_SCORE         ;10 points for this BURR, 20 if the drop was charged
+				MOV SHOT_CHARGED,00h   ;the drop is gone, the charge Eimi gained during its flight stays
+				CALL ADD_FLOWER        ;a flower starts to fall from the place of this BURR
 
 				;if it was the last one, the main loop plays the melody and starts the next wave
 				DEC ENEMIES_LEFT       ;one BURR less in this wave
@@ -800,10 +872,16 @@ CODE SEGMENT PARA 'CODE'
 	ENEMIES_ATTACK ENDP
 
 	;adds the points of one BURR, like INC PLAYER_ONE_POINTS (ep15), and updates the text (ep17)
+	;a charged drop (SHOT_CHARGED = 1) gives 20 points instead of 10
 	ADD_SCORE PROC NEAR
 
-		MOV AX,POINTS_PER_BURR
-		ADD SCORE,AX               ;SCORE = SCORE + 10
+		MOV AX,POINTS_PER_BURR     ;10 points for a normal drop
+		CMP SHOT_CHARGED,00h       ;was the drop charged?
+		JE ADD_BURR_POINTS         ;no -> keep the 10 points
+		MOV AX,POINTS_CHARGED_BURR ;yes -> 20 points
+
+		ADD_BURR_POINTS:
+		ADD SCORE,AX               ;SCORE = SCORE + 10 (or + 20)
 		JNC SCORE_UPDATED          ;no carry -> the result fits in 16 bits
 
 		;the carry flag is 1 when the sum passed 65535 and went back to a small number
@@ -1086,6 +1164,179 @@ CODE SEGMENT PARA 'CODE'
 		RET
 	DRAW_GRASS ENDP
 
+	;puts a new flower in the next free entry of the table, at the place of the BURR just broken
+	;it uses ENEMY_X and ENEMY_Y, which CHECK_BULLET_ENEMY_COLLISION left at that BURR
+	ADD_FLOWER PROC NEAR
+
+		MOV AX,FLOWER_COUNT
+		CMP AX,MAX_FLOWERS         ;FLOWER_COUNT >= MAX_FLOWERS (Y -> the table is full, no new flower)
+		JGE EXIT_ADD_FLOWER
+
+		;BX is used and not SI, because SI is the index of ENEMY_ALIVE in the collision loop
+		MOV BX,AX
+		SHL BX,1                   ;each entry is a DW (2 bytes), so entry number N starts at byte 2N
+
+		MOV AX,ENEMY_X
+		ADD AX,07h                 ;centered on the BURR: (24 - 10) / 2 = 7
+		MOV FLOWER_X[BX],AX
+		MOV AX,ENEMY_Y
+		ADD AX,02h                 ;2 lines below the top of the BURR
+		MOV FLOWER_Y[BX],AX
+
+		INC FLOWER_COUNT           ;one more entry is used
+
+		EXIT_ADD_FLOWER:
+			RET
+	ADD_FLOWER ENDP
+
+	;moves every falling flower down, like MOVE_SPIKE moves the spike
+	;SI is the byte where the entry starts (0, 2, 4 ...), so SI / 2 is the number of the flower
+	MOVE_FLOWERS PROC NEAR
+
+		MOV SI,00h                 ;start with the first entry of the table
+
+		MOVE_FLOWERS_LOOP:
+			MOV AX,SI
+			SHR AX,1               ;AX = number of this flower
+			CMP AX,FLOWER_COUNT    ;number >= FLOWER_COUNT (Y -> all the used entries were moved)
+			JGE EXIT_MOVE_FLOWERS
+
+			MOV AX,FLOWER_VELOCITY_Y
+			ADD FLOWER_Y[SI],AX    ;the flower goes down 4 lines
+
+			;a flower that passed line 187 is put back on it, and stays planted there
+			;a planted flower also gets the 4 lines, but goes back to 187 at once, so it never moves
+			MOV AX,FLOWER_PLANTED_Y
+			CMP FLOWER_Y[SI],AX    ;FLOWER_Y <= FLOWER_PLANTED_Y (Y -> it is still above the grass)
+			JLE NEXT_MOVE_FLOWER
+			MOV FLOWER_Y[SI],AX    ;plant it exactly on line 187
+
+			NEXT_MOVE_FLOWER:
+			ADD SI,02h             ;go to the next entry (2 bytes further)
+			JMP MOVE_FLOWERS_LOOP
+
+		EXIT_MOVE_FLOWERS:
+			RET
+	MOVE_FLOWERS ENDP
+
+	;paints the falling flowers black before they move, with the same walk as DRAW_FLOWERS (like ERASE_ENEMIES)
+	ERASE_FLOWERS PROC NEAR
+
+		MOV FLOWERS_ERASE_MODE,01h ;DRAW_FLOWERS will paint black squares instead of flowers
+		CALL DRAW_FLOWERS
+		MOV FLOWERS_ERASE_MODE,00h ;the next call to DRAW_FLOWERS draws the flowers again
+
+		RET
+	ERASE_FLOWERS ENDP
+
+	;walks through the used entries of the table and draws each flower
+	;(or paints the falling ones black when FLOWERS_ERASE_MODE = 1, see ERASE_FLOWERS)
+	DRAW_FLOWERS PROC NEAR
+
+		MOV SI,00h                 ;start with the first entry of the table
+
+		DRAW_FLOWERS_LOOP:
+			MOV AX,SI
+			SHR AX,1               ;AX = number of this flower
+			CMP AX,FLOWER_COUNT    ;number >= FLOWER_COUNT (Y -> all the used entries were drawn)
+			JGE EXIT_DRAW_FLOWERS
+
+			MOV AX,FLOWER_X[SI]
+			MOV FLOWER_DRAW_X,AX
+			MOV AX,FLOWER_Y[SI]
+			MOV FLOWER_DRAW_Y,AX
+
+			CMP FLOWERS_ERASE_MODE,01h ;are we erasing instead of drawing?
+			JE ERASE_ONE_FLOWER    ;yes -> paint it black (if it is falling)
+			CALL DRAW_FLOWER       ;no -> draw it at (FLOWER_DRAW_X, FLOWER_DRAW_Y)
+			JMP NEXT_DRAW_FLOWER
+
+			;a planted flower never moves, and its bottom petal is on the grass,
+			;so it is not erased: a black square would paint a hole in the grass
+			ERASE_ONE_FLOWER:
+			MOV AX,FLOWER_PLANTED_Y
+			CMP FLOWER_Y[SI],AX    ;is this flower planted?
+			JE NEXT_DRAW_FLOWER    ;yes -> leave it
+			MOV AX,FLOWER_DRAW_X
+			MOV RECT_X,AX
+			MOV AX,FLOWER_DRAW_Y
+			MOV RECT_Y,AX
+			MOV AX,FLOWER_SIZE
+			MOV RECT_WIDTH,AX
+			MOV RECT_HEIGHT,AX     ;a square: the height is the same as the width
+			MOV RECT_COLOR,00h     ;color 0 = background color
+			CALL DRAW_RECT
+
+			NEXT_DRAW_FLOWER:
+			ADD SI,02h             ;go to the next entry (2 bytes further)
+			JMP DRAW_FLOWERS_LOOP
+
+		EXIT_DRAW_FLOWERS:
+			RET
+	DRAW_FLOWERS ENDP
+
+	;draws one flower (10x10) at (FLOWER_DRAW_X, FLOWER_DRAW_Y): four pink petals and a white center
+	;the title and game over screens also use it, with their own positions
+	DRAW_FLOWER PROC NEAR
+
+		;top petal (3, 0, 4, 3) in pink
+		MOV AX,FLOWER_DRAW_X
+		ADD AX,03h
+		MOV RECT_X,AX
+		MOV AX,FLOWER_DRAW_Y
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,03h
+		MOV RECT_COLOR,02h         ;color 2 of bright palette 1 = light magenta (pink)
+		CALL DRAW_RECT
+
+		;left petal (0, 3, 3, 4) in pink
+		MOV AX,FLOWER_DRAW_X
+		MOV RECT_X,AX
+		MOV AX,FLOWER_DRAW_Y
+		ADD AX,03h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,03h
+		MOV RECT_HEIGHT,04h
+		CALL DRAW_RECT
+
+		;right petal (7, 3, 3, 4) in pink
+		MOV AX,FLOWER_DRAW_X
+		ADD AX,07h
+		MOV RECT_X,AX
+		MOV AX,FLOWER_DRAW_Y
+		ADD AX,03h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,03h
+		MOV RECT_HEIGHT,04h
+		CALL DRAW_RECT
+
+		;bottom petal (3, 7, 4, 3) in pink
+		MOV AX,FLOWER_DRAW_X
+		ADD AX,03h
+		MOV RECT_X,AX
+		MOV AX,FLOWER_DRAW_Y
+		ADD AX,07h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,03h
+		CALL DRAW_RECT
+
+		;center (3, 3, 4, 4) in white
+		MOV AX,FLOWER_DRAW_X
+		ADD AX,03h
+		MOV RECT_X,AX
+		MOV AX,FLOWER_DRAW_Y
+		ADD AX,03h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,04h
+		MOV RECT_HEIGHT,04h
+		MOV RECT_COLOR,03h         ;color 3 of palette 1 = white
+		CALL DRAW_RECT
+
+		RET
+	DRAW_FLOWER ENDP
+
 	;paints the whole ship black at its current position, before it moves
 	ERASE_SHIP PROC NEAR
 
@@ -1167,6 +1418,10 @@ CODE SEGMENT PARA 'CODE'
 		MOV RECT_COLOR,00h
 		CALL DRAW_RECT
 
+		;the game over screen draws Eimi with closed eyes: thin lines in place of the open eyes
+		CMP SHIP_EYES_CLOSED,01h   ;are the eyes closed?
+		JE DRAW_CLOSED_EYES
+
 		;left eye (10, 7, 2, 3) in black
 		MOV AX,SHIP_X
 		ADD AX,0Ah
@@ -1190,8 +1445,35 @@ CODE SEGMENT PARA 'CODE'
 		MOV RECT_HEIGHT,03h
 		MOV RECT_COLOR,00h
 		CALL DRAW_RECT
+		JMP DRAW_SHIP_CHEEKS
+
+		;closed left eye (10, 8, 2, 1) in black
+		DRAW_CLOSED_EYES:
+		MOV AX,SHIP_X
+		ADD AX,0Ah
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,08h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,01h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
+
+		;closed right eye (16, 8, 2, 1) in black
+		MOV AX,SHIP_X
+		ADD AX,10h
+		MOV RECT_X,AX
+		MOV AX,SHIP_Y
+		ADD AX,08h
+		MOV RECT_Y,AX
+		MOV RECT_WIDTH,02h
+		MOV RECT_HEIGHT,01h
+		MOV RECT_COLOR,00h
+		CALL DRAW_RECT
 
 		;left cheek (8, 10, 2, 2) in pink
+		DRAW_SHIP_CHEEKS:
 		MOV AX,SHIP_X
 		ADD AX,08h
 		MOV RECT_X,AX
@@ -1215,8 +1497,15 @@ CODE SEGMENT PARA 'CODE'
 		MOV RECT_COLOR,02h
 		CALL DRAW_RECT
 
-		;the antennas are the nozzle of the watering ship (they will turn cyan when the shot is charged)
-		;left antenna (11, 0, 2, 5) in white
+		;the antennas are the nozzle of the watering ship: white while it fills, cyan when it is full
+		;the ship is drawn on every frame, so the color changes on the same frame the charge is full
+		MOV RECT_COLOR,03h         ;white
+		CMP CHARGE_FRAMES,CHARGE_FULL ;CHARGE_FRAMES < CHARGE_FULL (Y -> keep them white)
+		JL DRAW_ANTENNAS
+		MOV RECT_COLOR,01h         ;color 1 of bright palette 1 = light cyan
+
+		;left antenna (11, 0, 2, 5)
+		DRAW_ANTENNAS:
 		MOV AX,SHIP_X
 		ADD AX,0Bh
 		MOV RECT_X,AX
@@ -1224,10 +1513,9 @@ CODE SEGMENT PARA 'CODE'
 		MOV RECT_Y,AX              ;the antennas start on the top line of the ship
 		MOV RECT_WIDTH,02h
 		MOV RECT_HEIGHT,05h
-		MOV RECT_COLOR,03h
 		CALL DRAW_RECT
 
-		;right antenna (15, 0, 2, 5) in white
+		;right antenna (15, 0, 2, 5), DRAW_RECT does not change RECT_COLOR so it has the same color
 		MOV AX,SHIP_X
 		ADD AX,0Fh
 		MOV RECT_X,AX
@@ -1235,7 +1523,6 @@ CODE SEGMENT PARA 'CODE'
 		MOV RECT_Y,AX
 		MOV RECT_WIDTH,02h
 		MOV RECT_HEIGHT,05h
-		MOV RECT_COLOR,03h
 		CALL DRAW_RECT
 
 		RET
@@ -1258,51 +1545,202 @@ CODE SEGMENT PARA 'CODE'
 		RET
 	PRINT_TEXT ENDP
 
-	;draws the title screen once and waits for a key, like DRAW_MAIN_MENU (ep20)
-	;the texts are drawn before the wait loop, so they are not drawn again and do not flicker
+	;PRESS SPACE is seen on frames 0 to 23 of the title counter and hidden on frames 24 to 31
+	;it changes only on frames 0 and 24, so the text is not printed again on every frame
+	BLINK_START_TEXT PROC NEAR
+
+		CMP TITLE_COUNTER,00h      ;is this the first frame of the counter?
+		JE SHOW_START_TEXT
+
+		MOV AX,TITLE_COUNTER
+		CMP AX,START_TEXT_FRAMES   ;is this frame 24?
+		JE HIDE_START_TEXT
+
+		RET
+
+		SHOW_START_TEXT:
+			MOV TEXT_ROW,0Fh
+			MOV TEXT_COLUMN,0Eh
+			LEA AX,TEXT_MAIN_MENU_START
+			MOV TEXT_POINTER,AX
+			CALL PRINT_TEXT        ;PRESS SPACE at row 15, column 14
+			RET
+
+		;each text cell is 8x8 pixels: row 15 starts on line 120, column 14 on pixel 112,
+		;and the 11 characters of PRESS SPACE are 88 pixels wide
+		HIDE_START_TEXT:
+			MOV RECT_X,70h         ;112
+			MOV RECT_Y,78h         ;120
+			MOV RECT_WIDTH,58h     ;88
+			MOV RECT_HEIGHT,08h    ;8
+			MOV RECT_COLOR,00h     ;color 0 = background color
+			CALL DRAW_RECT
+			RET
+
+	BLINK_START_TEXT ENDP
+
+	;Eimi floats on the title: her Y goes from 165 down to 172 and back up with the title counter
+	;step = counter for frames 0 to 15, and step = 31 - counter for frames 16 to 31, so 0..15..0
+	;Y = 165 + step / 2, so she moves 1 line every 2 frames
+	FLOAT_TITLE_SHIP PROC NEAR
+
+		MOV AX,TITLE_COUNTER
+		CMP AX,10h                 ;TITLE_COUNTER < 16 (Y -> the step is the counter itself)
+		JL SET_FLOAT_HEIGHT
+		MOV AX,1Fh
+		SUB AX,TITLE_COUNTER       ;step = 31 - counter
+
+		SET_FLOAT_HEIGHT:
+		SHR AX,1                   ;step / 2 (0 to 7), the remainder is lost
+		ADD AX,TITLE_SHIP_Y        ;AX = the new Y of Eimi
+
+		;she is erased and drawn again only when her Y changes (every 2 frames)
+		CMP AX,SHIP_Y              ;is the new Y the same as the current one?
+		JE EXIT_FLOAT_TITLE_SHIP   ;yes -> leave her as she is
+
+		PUSH AX                    ;keep the new Y, ERASE_SHIP uses AX
+		CALL ERASE_SHIP            ;paint her black at the old Y
+		POP AX
+		MOV SHIP_Y,AX
+		CALL DRAW_SHIP             ;draw her at the new Y
+
+		EXIT_FLOAT_TITLE_SHIP:
+			RET
+	FLOAT_TITLE_SHIP ENDP
+
+	;draws in a row on the grass the flowers that were planted when Eimi lost
+	;it walks through the table like DRAW_FLOWERS, but each planted flower goes to the next place
+	;of the row (X = 20, 34, 48 ...) instead of the place where it fell
+	DRAW_SAVED_FLOWERS PROC NEAR
+
+		MOV AX,SAVED_FLOWERS_START_X
+		MOV FLOWER_DRAW_X,AX       ;the first place of the row is column 20
+		MOV AX,FLOWER_PLANTED_Y
+		MOV FLOWER_DRAW_Y,AX       ;the whole row is on line 187
+		MOV SI,00h                 ;start with the first entry of the table
+
+		DRAW_SAVED_FLOWERS_LOOP:
+			MOV AX,SI
+			SHR AX,1               ;AX = number of this flower
+			CMP AX,FLOWER_COUNT    ;number >= FLOWER_COUNT (Y -> the whole table was checked)
+			JGE EXIT_DRAW_SAVED_FLOWERS
+
+			;a flower that was still falling when Eimi lost is not in the row
+			MOV AX,FLOWER_PLANTED_Y
+			CMP FLOWER_Y[SI],AX    ;is this flower planted?
+			JNE NEXT_SAVED_FLOWER  ;no -> skip it
+
+			CALL DRAW_FLOWER
+			MOV AX,SAVED_FLOWERS_GAP
+			ADD FLOWER_DRAW_X,AX   ;the next planted flower goes 14 pixels to the right
+
+			NEXT_SAVED_FLOWER:
+			ADD SI,02h             ;go to the next entry (2 bytes further)
+			JMP DRAW_SAVED_FLOWERS_LOOP
+
+		EXIT_DRAW_SAVED_FLOWERS:
+			RET
+	DRAW_SAVED_FLOWERS ENDP
+
+	;draws the title scene once and then runs its own frames until space or ESC (ep20)
+	;the fixed parts (grass, flowers, BURRS, texts) are drawn only here, before the loop,
+	;the loop only moves Eimi and makes PRESS SPACE blink
 	DRAW_MAIN_MENU PROC NEAR
 
 		CALL CLEAR_SCREEN          ;erase the screen by setting the video mode again
 
-		MOV TEXT_ROW,05h
+		;first the ground: the grass and the six flowers, all on line 187
+		CALL DRAW_GRASS
+		MOV AX,FLOWER_PLANTED_Y
+		MOV FLOWER_DRAW_Y,AX
+		MOV SI,00h                 ;byte of the first column in TITLE_FLOWERS_X
+
+		DRAW_TITLE_FLOWER:
+			MOV AX,TITLE_FLOWERS_X[SI]
+			MOV FLOWER_DRAW_X,AX
+			CALL DRAW_FLOWER
+
+			ADD SI,02h             ;next column (each one is a DW, 2 bytes)
+			MOV AX,SI
+			SHR AX,1               ;AX = how many flowers are drawn
+			CMP AX,TITLE_FLOWER_COUNT ;drawn < TITLE_FLOWER_COUNT (Y -> draw the next one)
+			JL DRAW_TITLE_FLOWER
+
+		;then the characters: the three BURRS with DRAW_ENEMY, which draws one BURR at (ENEMY_X, ENEMY_Y)
+		MOV SI,00h
+
+		DRAW_TITLE_BURR:
+			MOV AX,TITLE_BURRS_X[SI]
+			MOV ENEMY_X,AX
+			MOV AX,TITLE_BURRS_Y[SI]
+			MOV ENEMY_Y,AX
+			CALL DRAW_ENEMY
+
+			ADD SI,02h
+			MOV AX,SI
+			SHR AX,1               ;AX = how many BURRS are drawn
+			CMP AX,TITLE_BURR_COUNT ;drawn < TITLE_BURR_COUNT (Y -> draw the next one)
+			JL DRAW_TITLE_BURR
+
+		;and Eimi in the center, at the top of her float (the charge is 0, so her antennas are white)
+		MOV AX,SHIP_START_X
+		MOV SHIP_X,AX
+		MOV AX,TITLE_SHIP_Y
+		MOV SHIP_Y,AX
+		CALL DRAW_SHIP
+
+		;last the texts (PRESS SPACE is printed by BLINK_START_TEXT on the first frame)
+		MOV TEXT_ROW,02h
 		MOV TEXT_COLUMN,0Ah
 		LEA AX,TEXT_MAIN_MENU_TITLE
 		MOV TEXT_POINTER,AX
 		CALL PRINT_TEXT            ;EIMI'S PETAL PATROL
 
-		MOV TEXT_ROW,0Ah
-		MOV TEXT_COLUMN,0Ah
-		LEA AX,TEXT_MAIN_MENU_CONTROLS
+		MOV TEXT_ROW,05h
+		MOV TEXT_COLUMN,07h
+		LEA AX,TEXT_MAIN_MENU_STORY
 		MOV TEXT_POINTER,AX
-		CALL PRINT_TEXT            ;A/D MOVE  SPACE FIRE
-
-		MOV TEXT_ROW,0Ch
-		MOV TEXT_COLUMN,05h
-		LEA AX,TEXT_MAIN_MENU_CHARGE
-		MOV TEXT_POINTER,AX
-		CALL PRINT_TEXT            ;WAIT FOR CYAN TO DOUBLE POINTS
-
-		MOV TEXT_ROW,10h
-		MOV TEXT_COLUMN,0Ah
-		LEA AX,TEXT_MAIN_MENU_START
-		MOV TEXT_POINTER,AX
-		CALL PRINT_TEXT            ;PRESS SPACE TO START
+		CALL PRINT_TEXT            ;HELP EIMI SAVE THE MEADOW
 
 		MOV TEXT_ROW,12h
-		MOV TEXT_COLUMN,10h
-		LEA AX,TEXT_MAIN_MENU_EXIT
+		MOV TEXT_COLUMN,05h
+		LEA AX,TEXT_MAIN_MENU_CONTROLS
 		MOV TEXT_POINTER,AX
-		CALL PRINT_TEXT            ;ESC EXIT
+		CALL PRINT_TEXT            ;A/D MOVE  SPACE FIRE  ESC EXIT
 
-		MAIN_MENU_WAIT_FOR_KEY:
-			MOV AH,00h             ;wait for a key press (AL = ASCII character)
+		MOV TITLE_COUNTER,00h      ;the scene starts on frame 0
+
+		;the frames of the title use the same time check as the main loop (ep07)
+		MAIN_MENU_LOOP:
+			MOV AH,2Ch             ;get the system time
+			INT 21h                ;DL = 1/100 seconds
+			CMP DL,TIME_AUX        ;is the current time equal to the previous one?
+			JE MAIN_MENU_LOOP      ;yes -> check again
+			MOV TIME_AUX,DL        ;a frame has passed
+
+			CALL BLINK_START_TEXT  ;show or hide PRESS SPACE
+			CALL FLOAT_TITLE_SHIP  ;move Eimi up or down
+
+			;the keyboard is checked without waiting (like MOVE_SHIP, ep12), so the scene keeps moving
+			MOV AH,01h             ;is there a key in the buffer?
 			INT 16h
+			JZ NEXT_TITLE_FRAME    ;ZF = 1 -> no key, go on with the next frame
 
+			MOV AH,00h             ;read the key (AL = ASCII character)
+			INT 16h
 			CMP AL,20h             ;' '
 			JE START_GAME
 			CMP AL,1Bh             ;ESC
 			JE EXIT_FROM_MAIN_MENU
-			JMP MAIN_MENU_WAIT_FOR_KEY ;any other key is ignored
+			;any other key is ignored
+
+			NEXT_TITLE_FRAME:
+			INC TITLE_COUNTER
+			MOV AX,TITLE_COUNTER
+			CMP AX,TITLE_LOOP_FRAMES ;TITLE_COUNTER < 32 (Y -> next frame)
+			JL MAIN_MENU_LOOP
+			MOV TITLE_COUNTER,00h  ;after frame 31 the counter starts again from 0
+			JMP MAIN_MENU_LOOP
 
 		START_GAME:
 			CALL RESET_GAME        ;new game, the scene changes to 1
@@ -1313,35 +1751,49 @@ CODE SEGMENT PARA 'CODE'
 
 	DRAW_MAIN_MENU ENDP
 
-	;draws the game over screen once with the final score and waits for a key (ep18, ep19)
+	;draws the game over scene once with the final score and waits for a key (ep18, ep19)
+	;nothing moves here, so the whole scene is drawn only once
 	DRAW_GAME_OVER_MENU PROC NEAR
 
 		CALL CLEAR_SCREEN          ;erase the screen by setting the video mode again
 
-		MOV TEXT_ROW,07h
+		;the grass and, on it, the row of flowers that Eimi planted in this game
+		CALL DRAW_GRASS
+		CALL DRAW_SAVED_FLOWERS
+
+		;Eimi rests near the grass with closed eyes (the charge was set to 0, so the antennas are white)
+		MOV AX,SHIP_START_X
+		MOV SHIP_X,AX
+		MOV AX,GAME_OVER_SHIP_Y
+		MOV SHIP_Y,AX
+		MOV SHIP_EYES_CLOSED,01h   ;DRAW_SHIP draws the closed eyes
+		CALL DRAW_SHIP
+		MOV SHIP_EYES_CLOSED,00h   ;the next game draws her with open eyes again
+
+		MOV TEXT_ROW,04h
 		MOV TEXT_COLUMN,0Ch
 		LEA AX,TEXT_GAME_OVER_TITLE
 		MOV TEXT_POINTER,AX
 		CALL PRINT_TEXT            ;GAME OVER, EIMI
 
-		MOV TEXT_ROW,0Bh
+		MOV TEXT_ROW,07h
 		MOV TEXT_COLUMN,0Bh
 		LEA AX,TEXT_GAME_OVER_SCORE
 		MOV TEXT_POINTER,AX
 		CALL PRINT_TEXT            ;FINAL SCORE
 
 		;the digits were written by UPDATE_SCORE_TEXT during the game, so they are the final score
-		MOV TEXT_ROW,0Bh
+		MOV TEXT_ROW,07h
 		MOV TEXT_COLUMN,17h        ;column 23 = 11 + 12 characters of 'FINAL SCORE '
 		LEA AX,TEXT_SCORE_DIGITS
 		MOV TEXT_POINTER,AX
 		CALL PRINT_TEXT            ;the five digits of the score
 
-		MOV TEXT_ROW,10h
-		MOV TEXT_COLUMN,06h
+		MOV TEXT_ROW,0Dh
+		MOV TEXT_COLUMN,07h
 		LEA AX,TEXT_GAME_OVER_OPTIONS
 		MOV TEXT_POINTER,AX
-		CALL PRINT_TEXT            ;R RESTART  E MENU  ESC EXIT
+		CALL PRINT_TEXT            ;R RETRY  E MENU  ESC EXIT
 
 		;ep19 returns with any key and draws the menu again, here we wait inside until a valid key
 		GAME_OVER_WAIT_FOR_KEY:
@@ -1383,8 +1835,13 @@ CODE SEGMENT PARA 'CODE'
 
 		MOV AX,SHIP_START_X
 		MOV SHIP_X,AX              ;Eimi goes back to the center
+		MOV AX,SHIP_START_Y
+		MOV SHIP_Y,AX              ;and back down, just above the grass
 
 		MOV BULLET_ACTIVE,00h      ;no drop in the air
+		MOV SHOT_CHARGED,00h
+		MOV CHARGE_FRAMES,00h      ;the nozzle starts empty, with white antennas
+		MOV FLOWER_COUNT,00h       ;the table of flowers is empty again (the waves keep it, a new game does not)
 
 		;START_NEW_WAVE revives the BURRS, puts the formation at the start and removes the spike
 		;but it also makes the wave faster, so after it we put the speed of the first wave back
