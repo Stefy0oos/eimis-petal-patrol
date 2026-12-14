@@ -10,8 +10,6 @@ LINK.EXE
 *.lst
 *.CRF
 BUILD.LOG
-# GALAXIAN.EXE is ignored while developing; remove this line to ship the binary
-GALAXIAN.EXE
 # Folder downloaded from the tutorial (assembler tools)
 8086 ASSAMBLER/
 # DOSBox console output
