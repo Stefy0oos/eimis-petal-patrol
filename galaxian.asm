@@ -77,11 +77,11 @@ DATA SEGMENT PARA 'DATA'
 	ENEMY_ALIVE DB 01h,01h,01h,01h,01h  ;row 0 (enemies 0 to 4)
 	            DB 01h,01h,01h,01h,01h  ;row 1 (enemies 5 to 9)
 
-	;used by DRAW_ENEMIES while it walks through the table
-	ENEMY_X DW 0                   ;X position (column) of the BURR being drawn
-	ENEMY_Y DW 0                   ;Y position (line) of the BURR being drawn
-	ENEMY_COLUMN DW 0              ;column of the BURR being drawn (0 to 4)
-	ENEMY_ROW DW 0                 ;row of the BURR being drawn (0 to 1)
+	;used by the procedures that walk through ENEMY_ALIVE (draw, collision, attack) and by DRAW_ENEMY
+	ENEMY_X DW 0                   ;X position (column) of the current BURR
+	ENEMY_Y DW 0                   ;Y position (line) of the current BURR
+	ENEMY_COLUMN DW 0              ;column of the current BURR (0 to 4)
+	ENEMY_ROW DW 0                 ;row of the current BURR (0 to 1)
 	ENEMIES_ERASE_MODE DB 0        ;1 = DRAW_ENEMIES paints each live BURR black instead of drawing it
 
 	;each broken BURR leaves a flower that falls from its place and is planted on the grass
@@ -176,13 +176,15 @@ CODE SEGMENT PARA 'CODE'
 
 	MAIN PROC FAR
 	ASSUME CS:CODE,DS:DATA,SS:STACK ;assume as code,data and stack segments the respective registers
-	PUSH DS                         ;push to the stack the DS segment
-	SUB AX,AX                       ;clean the AX register
-	PUSH AX                         ;push AX to the stack
-	MOV AX,DATA                     ;save on the AX register the contents of the DATA segment
-	MOV DS,AX                       ;save on the DS segment the contents of AX
-	POP AX                          ;release the top item from the stack to the AX register
-	POP AX                          ;release the top item from the stack to the AX register
+	;start of the program as in ep02: DOS starts it with DS pointing to its own area (the PSP),
+	;so DS must be changed to our DATA segment before any variable can be used
+	PUSH DS                         ;keep the DS that DOS gave us on the stack
+	SUB AX,AX                       ;AX = 0
+	PUSH AX                         ;and a 0 next to it (the tutorial keeps these two values)
+	MOV AX,DATA                     ;a segment register can not be loaded with a constant,
+	MOV DS,AX                       ;so the address of DATA goes through AX into DS
+	POP AX                          ;take the two values out again,
+	POP AX                          ;so the stack is empty when the game starts
 
 		;the program starts on the title screen (CURRENT_SCENE = 0), which sets the video mode
 		;the screen of the game is cleared and the grass drawn by RESET_GAME, once per game
@@ -314,7 +316,7 @@ CODE SEGMENT PARA 'CODE'
 			MOV BH,00h             ;set the page number
 			INT 10h                ;execute the configuration
 
-			INC CX                 ;CX = CX + 1
+			INC CX                 ;next column (one pixel to the right)
 			MOV AX,CX              ;CX - RECT_X < RECT_WIDTH (Y -> we continue to the next column, N -> we go to the next line)
 			SUB AX,RECT_X
 			CMP AX,RECT_WIDTH
